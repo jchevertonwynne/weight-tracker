@@ -15,6 +15,25 @@
 	<meta name="apple-mobile-web-app-title" content="Weight">
 	<link rel="apple-touch-icon" href="/static/icon-180.png">
 	<script src="/static/htmx.min.js"></script>
+	{#- The <title> above was always there, but Firefox for Android's tab
+	    tray showed the bare URL instead: it clears a tab's title whenever the
+	    page's address changes, and this page changes it on every load
+	    (chart-app.js syncs the chart controls into the query string) and on
+	    every tab switch or range pick. The title itself never changes, so no
+	    title-change event ever came along to restore it. Re-setting it after
+	    each history update sends one. Inline in <head> so it wraps history
+	    before chart-app.js and app.js first call it. #}
+	<script>
+		['pushState', 'replaceState'].forEach((method) => {
+			const original = history[method];
+			history[method] = function (...args) {
+				const result = original.apply(this, args);
+				const title = document.title;
+				setTimeout(() => { document.title = title; });
+				return result;
+			};
+		});
+	</script>
 </head>
 <body>
 	<header class="app-bar">
