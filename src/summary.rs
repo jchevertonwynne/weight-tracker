@@ -5,6 +5,7 @@
 use jiff::{Span, Zoned};
 
 use crate::model::{Entry, Goal, Grams, Period, current_goal};
+use crate::timeline::logical_date;
 
 /// Mornings only: the fasted reading is the steadier one.
 #[derive(Clone, Debug)]
@@ -75,7 +76,8 @@ const MIN_KG_PER_WEEK: f64 = 0.01;
 
 pub fn summary(entries: &[Entry], goals: &[Goal], now: &Zoned) -> Summary {
     let period = Period::at(now);
-    let day = |e: &Entry| e.recorded_at.with_time_zone(now.time_zone().clone()).date();
+    let day = |e: &Entry| logical_date(&e.recorded_at.with_time_zone(now.time_zone().clone()));
+    let today = logical_date(now);
     let latest = |on_day: &dyn Fn(&Entry) -> bool| {
         entries
             .iter()
@@ -84,11 +86,11 @@ pub fn summary(entries: &[Entry], goals: &[Goal], now: &Zoned) -> Summary {
     };
     let today = Today {
         period,
-        logged: latest(&|e| day(e) == now.date()).map(|e| Logged {
+        logged: latest(&|e| day(e) == today).map(|e| Logged {
             id: e.id,
             weight: e.weight,
         }),
-        last: latest(&|e| day(e) < now.date()).map(|e| e.weight),
+        last: latest(&|e| day(e) < today).map(|e| e.weight),
     };
 
     let week_ago = now.checked_sub(Span::new().days(7)).ok();
@@ -232,6 +234,10 @@ mod tests {
         };
         assert_eq!(t.logged, Some(logged));
         assert_eq!(t.last, Some(Grams(82000)), "not today's own");
+        // Past midnight it is still the same evening.
+        let evening = entry(5, "2026-08-16 23:35", 82.3);
+        let t = today(&[evening], "2026-08-17 00:32");
+        assert_eq!(t.logged.map(|l| l.id), Some(5));
         // This morning's reading does not answer for this evening.
         let t = today(&[this_morning], "2026-08-16 20:00");
         assert_eq!((t.period, t.logged, t.last), (Period::Evening, None, None));

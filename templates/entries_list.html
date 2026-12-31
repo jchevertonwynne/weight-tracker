@@ -1,19 +1,19 @@
 {#- A line to a day. What is small beside a weight is when it was and its change
     since the one before: overnight for a morning, through the day for an
-    evening. #}
+    evening. A gap is a button to fill it. #}
 <div id="entries-list">
 	{% if days.is_empty() %}
 	<p class="empty">Nothing here yet.</p>
 	{% else %}
 	<table class="days">
-		<thead><tr><th scope="col">Day</th><th scope="col">Morning</th><th scope="col">Evening</th></tr></thead>
+		<thead><tr><th scope="col">Day</th>{% for cell in days[0].cells %}<th scope="col">{% if cell.period == Period::Morning %}Morning{% else %}Evening{% endif %}</th>{% endfor %}</tr></thead>
 		<tbody>
 			{% for day in days %}
 			<tr>
 				<th scope="row">{{ day.label }}</th>
-				{% for rows in day.columns() %}
+				{% for cell in day.cells %}
 				<td>
-					{% for row in rows %}
+					{% for row in cell.rows %}
 					{% if edit %}<button type="button" class="weight" hx-get="/entries/{{ row.id }}/edit" hx-target="#edit-body" title="Change">{% else %}<span class="weight">{% endif -%}
 					<span class="kg">{{ row.weight }}<span class="visually-hidden"> kg</span></span><span class="small">{{ row.recorded_at.hm() }}
 						{%- if let Some(change) = row.overnight %} {{ "{:+.1}"|format(change.kg()) }}{% endif -%}
@@ -21,6 +21,7 @@
 					</span>
 					{%- if edit %}</button>{% else %}</span>{% endif %}
 					{% endfor %}
+					{% if let Some(time) = cell.add_at %}<button type="button" class="weight add" data-open="log-dialog" data-day="{{ day.date }}" data-time="{{ time }}" data-period="{{ cell.period }}" data-label="{{ day.label }}" aria-label="Add {{ day.label }}, {{ cell.period }}">+</button>{% endif %}
 				</td>
 				{% endfor %}
 			</tr>

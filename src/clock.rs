@@ -50,8 +50,6 @@ pub fn parse(s: &str, format: &str, tz: &TimeZone) -> Option<Zoned> {
 pub trait Show {
     /// "Aug 2, 2026"
     fn date_label(&self) -> String;
-    /// "Sun 2 Aug", with the year when it is not that of `now`.
-    fn day_label(&self, now: &Zoned) -> String;
     /// "Aug 2, 2026 07:05"
     fn datetime_label(&self) -> String;
     /// "2026-08-02", for a date input.
@@ -68,15 +66,6 @@ pub trait Show {
 impl Show for Zoned {
     fn date_label(&self) -> String {
         self.strftime("%b %-d, %Y").to_string()
-    }
-
-    fn day_label(&self, now: &Zoned) -> String {
-        let format = if self.year() == now.year() {
-            "%a %-d %b"
-        } else {
-            "%a %-d %b %Y"
-        };
-        self.strftime(format).to_string()
     }
 
     fn datetime_label(&self) -> String {

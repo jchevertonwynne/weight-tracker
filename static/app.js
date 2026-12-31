@@ -55,16 +55,42 @@ function nowFields() {
 	};
 }
 
+// For any time or, from a gap in the history, for the one morning or evening
+// that is missing: then the day is settled and only the time is asked for.
+let slot = null;
+function openLog({ day, time, period, label }) {
+	slot = day ? { day, period } : null;
+	const form = document.getElementById('entry-form');
+	form.reset();
+	for (const field of form.querySelectorAll('[data-not-slot]')) field.hidden = !!slot;
+	document.getElementById('log-title').textContent = slot ? `${label}, ${period}` : 'Log a weigh-in';
+	const now = nowFields();
+	document.getElementById('recorded-at-date').value = now.date;
+	document.getElementById('recorded-at-time').value = time || now.time;
+	// Whatever was typed into the quick box comes along.
+	const typed = !slot && document.getElementById('quick-weight')?.value;
+	if (typed) form.elements.weight_kg.value = typed;
+	fitSlot();
+	document.getElementById('log-dialog').showModal();
+}
+
+// The server counts what is before 4am as the night before, and a morning as
+// ending at noon. So the date follows the time typed, and a time outside the
+// period is said to count as it.
+function fitSlot() {
+	if (!slot) return;
+	const hour = Number(document.getElementById('recorded-at-time').value.slice(0, 2));
+	const date = new Date(`${slot.day}T12:00:00Z`);
+	if (hour < 4) date.setUTCDate(date.getUTCDate() + 1);
+	document.getElementById('recorded-at-date').value = date.toISOString().slice(0, 10);
+	const falls = hour >= 4 && hour < 12 ? 'morning' : 'evening';
+	document.getElementById('period-override').value = falls === slot.period ? '' : slot.period;
+}
+document.getElementById('recorded-at-time')?.addEventListener('input', fitSlot);
+
 document.addEventListener('click', (event) => {
-	if (event.target.closest('[data-open="log-dialog"]')) {
-		const now = nowFields();
-		document.getElementById('recorded-at-date').value = now.date;
-		document.getElementById('recorded-at-time').value = now.time;
-		// Whatever was typed into the quick box comes along.
-		const typed = document.getElementById('quick-weight')?.value;
-		if (typed) document.querySelector('#entry-form [name=weight_kg]').value = typed;
-		document.getElementById('log-dialog').showModal();
-	}
+	const opener = event.target.closest('[data-open="log-dialog"]');
+	if (opener) openLog(opener.dataset);
 	if (event.target.closest('[data-close]')) event.target.closest('dialog').close();
 
 	// Click outside to dismiss. A backdrop click lands on the dialog element

@@ -47,14 +47,19 @@ pub async fn index(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
     // says. The chart is drawn by the browser from /chart, with the same
     // range.
     let nights = overnight::nights(&timeline, &overnight_range.window(&now));
-    let rows = history::filter(history::rows(&timeline), None, &history_range.window(&now));
     html(&pages::Index {
         account: pages::Account::new(&s, &v),
         edit: v.edit(),
         base: v.base.clone(),
         now_date: now.ymd(),
         now_time: now.hm(),
-        days: history::days(rows, &now),
+        days: history::days(
+            history::rows(&timeline),
+            None,
+            &history_range.window(&now),
+            &now,
+            v.edit(),
+        ),
         goals: goals::rows(&goal_list, &now),
         summary: summary::summary(&entries, &goal_list, &now),
         markers,
@@ -143,7 +148,7 @@ async fn history(s: &Server, v: &View, method: &Method, fields: &Fields) -> Resu
     let rows = history::rows(&Timeline::new(&v.book.entries().await?));
     let mut res = html(&pages::EntriesList {
         edit: v.edit(),
-        days: history::days(history::filter(rows, period, &range.window(&now)), &now),
+        days: history::days(rows, period, &range.window(&now), &now, v.edit()),
     })?;
     // Only a change to the data redraws the summary and the charts; a plain
     // GET — a filter change, or the refresh that keeps "Today" current —

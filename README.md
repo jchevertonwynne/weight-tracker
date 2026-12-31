@@ -40,7 +40,8 @@ It is opened twice a day, on a phone, to do one thing. So:
 - **Then what it means:** the week in a sentence, and the chart, on the first
   screen. The chart's settings are under it, and goals and markers fold away.
 - **History is a line to a day,** morning beside evening. Tapping a weight
-  changes it.
+  changes it, and tapping a gap fills it. A weigh-in before 4am is on the line
+  of the night before.
 
 ## Whose data is whose
 

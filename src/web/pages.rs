@@ -15,7 +15,7 @@ use crate::clock::Show as _;
 use crate::goals;
 use crate::history;
 use crate::importer::Skipped;
-use crate::model::Marker;
+use crate::model::{Marker, Period};
 use crate::overnight::{Night, Stats};
 #[allow(unused_imports)]
 use crate::summary::{Eta, Outlook, Summary};
