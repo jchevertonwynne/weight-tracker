@@ -8,7 +8,8 @@
 //! Which of the two a request is for is settled in this file and nowhere else.
 //! A handler asks for a [`View`], which is whoever's page it is, or for
 //! [`Mine`], which is only ever the caller's own; every one that changes
-//! something asks for `Mine`. Neither can be had without the check.
+//! something asks for `Mine`. A coach's page about everyone asks for
+//! [`Clients`]. None can be had without the check.
 //!
 //! Nothing here reads the Cloudflare Access header. With no Access in front of
 //! the hostname it is whatever the visitor sent.
@@ -20,7 +21,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use homelab::account::{Accounts, Caller, Manifest, Role};
+use homelab::account::{Accounts, Caller, Manifest, Person, Role};
 use subtle::ConstantTimeEq as _;
 
 use super::Server;
@@ -197,6 +198,26 @@ impl FromRequestParts<Server> for View {
             book: s.db.book(&person.id),
             of: Some(person.name.clone()),
             base: format!("/u/{}", person.id),
+            caller,
+        })
+    }
+}
+
+/// Everyone whose data the caller may look at, other than their own.
+pub struct Clients {
+    pub caller: Caller,
+    pub books: Vec<(Person, Book)>,
+}
+
+impl FromRequestParts<Server> for Clients {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, s: &Server) -> Result<Clients, Error> {
+        let caller = caller(parts)?.clone();
+        let may = |p: &&Person| caller.can(READ, &p.id);
+        let people = caller.access.iter().map(|a| &a.account).filter(may);
+        Ok(Clients {
+            books: people.map(|p| (p.clone(), s.db.book(&p.id))).collect(),
             caller,
         })
     }

@@ -42,6 +42,8 @@ It is opened twice a day, on a phone, to do one thing. So:
 - **History is a line to a day,** morning beside evening. Tapping a weight
   changes it, and tapping a gap fills it. A weigh-in before 4am is on the line
   of the night before.
+- **A coach has a page of everyone,** once there are two: each one's week, how
+  far off their goal they are, and who has gone quiet.
 
 ## Whose data is whose
 

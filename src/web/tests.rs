@@ -16,6 +16,8 @@ use crate::db::{Book, Db};
 const SAM: &str = "sam";
 /// Somebody Sam has made a coach.
 const COACH: &str = "coach";
+/// Somebody Sam and Kim have.
+const BUSY: &str = "busy";
 /// Signed in, and nothing to do with Sam.
 const STRANGER: &str = "stranger";
 const NOBODY: &str = "nobody";
@@ -34,14 +36,20 @@ fn people() -> Who {
         access,
         expires_at: i64::MAX,
     };
-    let coaching = Access {
-        account: person(SAM),
+    let coaching = |id: &str| Access {
+        account: person(id),
         role: "coach".into(),
         can: manifest().roles["coach"].can.clone(),
     };
+    // Shares something, but not this.
+    let other = Access {
+        can: Default::default(),
+        ..coaching("other")
+    };
     Who::Fixed(Arc::new(vec![
         caller(SAM, vec![]),
-        caller(COACH, vec![coaching]),
+        caller(COACH, vec![coaching(SAM)]),
+        caller(BUSY, vec![coaching(SAM), other, coaching("kim")]),
         caller(STRANGER, vec![]),
         caller("owner", vec![]),
     ]))
@@ -192,6 +200,26 @@ async fn a_coach_can_look_and_nobody_else_can() {
         assert_eq!((theirs.status, theirs.body), (none.status, none.body));
     }
     assert!(t.ask("/u/sam", COACH).await.text().contains("82.4"));
+}
+
+#[tokio::test]
+async fn a_coach_sees_everyone_who_chose_them() {
+    let t = server();
+    t.create(&pairs(&entry_form("82.4"))).await;
+    let page = t.ask("/clients", BUSY).await.text();
+    assert!(page.contains(r#"href="/u/sam""#) && page.contains(", 82.4 kg"));
+    assert!(page.contains(r#"href="/u/kim""#) && page.contains("Hasn't weighed in yet"));
+    assert!(!page.contains(r#"class="card client" href="/u/other""#));
+    assert!(t.ask("/", BUSY).await.text().contains(r#"href="/clients""#));
+    // Nobody else's name or weight, whoever asks.
+    for user in [SAM, STRANGER, "owner"] {
+        let page = t.ask("/clients", user).await;
+        assert_eq!(page.status, 200);
+        assert!(page.text().contains("Nobody shares") && !page.text().contains("82.4"));
+    }
+    assert_eq!(t.ask("/clients", NOBODY).await.status, 401);
+    // With one client there is only their own page to go to.
+    assert!(!t.ask("/", COACH).await.text().contains("/clients"));
 }
 
 // By any route there is, with ids that are real.

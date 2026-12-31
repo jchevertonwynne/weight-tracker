@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<title>Weight Tracker</title>
+	<link rel="stylesheet" href="/static/style.css">
+	{#- The asset already existed for the web app manifest and service
+	    worker; it was simply never declared as the favicon. #}
+	<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+	<link rel="manifest" href="/static/manifest.json">
+	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8f7">
+	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111615">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+	<meta name="apple-mobile-web-app-title" content="Weight">
+	<link rel="apple-touch-icon" href="/static/icon-180.png">
+</head>
+<body>
+	<nav class="people" aria-label="Whose weigh-ins">
+		{% for p in account.people %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}
+	</nav>
+	<main class="container clients">
+		<h1 class="visually-hidden">Everyone</h1>
+		{% if account.site.is_some() %}<account-sharing requests class="card" button="btn btn-primary" quiet="btn btn-second"></account-sharing>{% endif %}
+		{% if clients.is_empty() %}
+		<p class="card">Nobody shares their weigh-ins with you. Someone who makes you their coach is shown here.</p>
+		{% endif %}
+		{% for c in clients %}
+		<a class="card client" href="{{ c.href }}">
+			<span class="client-name">{{ c.name }}</span>
+			{% if let Some(line) = c.line %}<svg class="spark" viewBox="-2 -2 104 32" preserveAspectRatio="none" aria-hidden="true"><polyline points="{{ line }}"/></svg>{% endif %}
+			{% if let Some(last) = c.last %}
+			<span class="client-week">
+				{%- if let Some(week) = c.week %}<strong>{{ "{:.1} kg"|format(week.average) }}</strong> this week
+				{%- if let Some(change) = week.change %}, <span class="{% if change.good == Some(true) %}loss{% else if change.good == Some(false) %}gain{% endif %}">{% if change.kg.abs() < 0.05 %}steady{% else %}{{ "{:.1} kg"|format(change.kg.abs()) }} {% if change.kg < 0.0 %}down{% else %}up{% endif %}{% endif %}</span>{% endif %}
+				{%- if let Some((goal, off)) = week.goal %}, {{ "{:.1} kg"|format(off) }} from their goal of {{ goal }} kg{% endif %}
+				{%- else %}No mornings this week{% endif -%}
+			</span>
+			<span class="{% if last.quiet %}late{% else %}quiet{% endif %}">Last weighed in {{ last.when }}, {{ last.weight }} kg</span>
+			{% else %}
+			<span class="quiet">Hasn't weighed in yet</span>
+			{% endif %}
+		</a>
+		{% endfor %}
+	</main>
+	{% if account.site.is_some() %}<script src="/auth/sharing.js"></script>{% endif %}
+	<script>
+		// Whom this page is of has changed.
+		document.addEventListener('sharingchange', (event) => {
+			if (event.detail !== 'ask') window.location.reload();
+		});
+	</script>
+</body>
+</html>

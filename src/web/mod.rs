@@ -114,6 +114,7 @@ impl Server {
         let app = Router::new()
             .nest("/u/{owner}", views.clone())
             .merge(views)
+            .route(pages::CLIENTS, get(handlers::clients))
             .route("/entries", post(handlers::add_entry))
             .route(
                 "/entries/{id}",

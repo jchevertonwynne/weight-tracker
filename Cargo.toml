@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 # Logging, traces, metrics, serving, signing in and the heap profile, named as the homelab dashboards read them.
-homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", rev = "e0ca74a1b97c489bed817f34481694f6c6bc82f2", features = ["account"] }
+homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", rev = "f7de4e82404893d26d5e757aaf4ed712ec9a07a4", features = ["account"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "matched-path", "multipart", "query", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync"] }
 # The pool, and through it rusqlite, bundled: the SQLite is the one this build

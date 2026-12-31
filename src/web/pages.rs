@@ -8,8 +8,10 @@
 use askama::Template;
 use axum::http::header;
 use axum::response::IntoResponse;
+use homelab::account::Caller;
 
 // Used by the templates.
+use crate::clients::Client;
 #[allow(unused_imports)]
 use crate::clock::Show as _;
 use crate::goals;
@@ -41,30 +43,62 @@ pub struct Person {
     pub current: bool,
 }
 
+/// More than this many names is a wall of them, and there is a page for that.
+const NAMES_SHOWN: usize = 4;
+
+/// What the links at the top of a page are to: `here` is where that page is.
+/// With nobody else to look at there is nothing to choose between.
+fn people(caller: &Caller, here: &str) -> Vec<Person> {
+    let person = |name: &str, href: String| Person {
+        name: name.to_string(),
+        current: href == here,
+        href,
+    };
+    let mut clients: Vec<_> = caller
+        .access
+        .iter()
+        .map(|a| person(&a.account.name, format!("/u/{}", a.account.id)))
+        .collect();
+    let count = clients.len();
+    if count > NAMES_SHOWN {
+        clients.retain(|p| p.current);
+    }
+    if count > 1 {
+        clients.insert(0, person("Everyone", CLIENTS.into()));
+    }
+    if count > 0 {
+        clients.insert(0, person("You", "/".into()));
+    }
+    clients
+}
+
+pub const CLIENTS: &str = "/clients";
+
 impl Account {
     pub fn new(s: &Server, v: &View) -> Account {
-        let person = |name: &str, base: String| Person {
-            name: name.to_string(),
-            current: base == v.base,
-            href: if base.is_empty() { "/".into() } else { base },
-        };
-        let mut people: Vec<_> = v
-            .caller
-            .access
-            .iter()
-            .map(|a| person(&a.account.name, format!("/u/{}", a.account.id)))
-            .collect();
-        // With nobody else to look at there is nothing to choose between.
-        if !people.is_empty() {
-            people.insert(0, person("You", String::new()));
-        }
         Account {
             name: v.caller.account.name.clone(),
             of: v.of.clone(),
-            people,
+            people: people(&v.caller, if v.base.is_empty() { "/" } else { &v.base }),
             site: s.who.site().map(str::to_string),
         }
     }
+
+    pub fn of_everyone(s: &Server, caller: &Caller) -> Account {
+        Account {
+            name: caller.account.name.clone(),
+            of: None,
+            people: people(caller, CLIENTS),
+            site: s.who.site().map(str::to_string),
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "clients.html")]
+pub struct Clients {
+    pub account: Account,
+    pub clients: Vec<Client>,
 }
 
 #[derive(Template)]

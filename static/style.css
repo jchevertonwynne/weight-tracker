@@ -415,6 +415,17 @@ dialog h2 { margin-bottom: 0.875rem; }
 .people a[aria-current] { background: var(--primary); color: var(--on-primary); }
 .viewing { margin-bottom: 0.75rem; color: var(--on-surface-muted); }
 
+/* A coach's page of everyone. */
+.clients { display: grid; gap: 0.75rem; }
+.client { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem; align-items: center; gap: 0.125rem 0.75rem; color: inherit; text-decoration: none; }
+.client > * + * { margin-top: 0; }
+.client-name { font-size: 1.125rem; font-weight: 650; }
+.client > :not(.client-name, .spark) { grid-column: 1 / -1; }
+.client .gain, .client .loss { font-weight: 600; }
+.client .late { font-size: 0.9375rem; font-weight: 600; }
+.spark { width: 6.5rem; height: 2rem; overflow: visible; }
+.spark polyline { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+
 /* <account-sharing>, from homelab-rs. */
 account-sharing { display: block; }
 /* Nobody is asking for anything. */

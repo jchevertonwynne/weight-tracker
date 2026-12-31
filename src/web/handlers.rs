@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use super::Server;
-use super::auth::{Mine, View};
+use super::auth::{Clients, Mine, View};
 use super::error::{Error, Id, Result, bad_request, found};
 use super::form::Fields;
 use super::pages::{self, html};
@@ -15,7 +15,7 @@ use crate::importer::{self, Unit};
 use crate::model::Period;
 use crate::timeline::Timeline;
 use crate::timerange::{Picker, Range};
-use crate::{chart, goals, history, overnight, summary};
+use crate::{chart, clients, goals, history, overnight, summary};
 
 type S = State<Server>;
 
@@ -68,6 +68,22 @@ pub async fn index(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
         overnight_range,
         stats: overnight::stats(&nights),
         nights,
+    })
+}
+
+/// Every one of a coach's clients, by name.
+pub async fn clients(State(s): S, all: Clients) -> Result {
+    let now = s.now();
+    let mut clients = Vec::new();
+    for (person, book) in all.books {
+        let (entries, goals) = tokio::try_join!(book.entries(), book.goals())?;
+        let href = format!("/u/{}", person.id);
+        clients.push(clients::client(person.name, href, &entries, &goals, &now));
+    }
+    clients.sort_by_key(|c| c.name.to_lowercase());
+    html(&pages::Clients {
+        account: pages::Account::of_everyone(&s, &all.caller),
+        clients,
     })
 }
 

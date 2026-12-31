@@ -4,6 +4,7 @@
 //! whoever is signed in.
 
 mod chart;
+mod clients;
 mod clock;
 mod db;
 mod goals;
