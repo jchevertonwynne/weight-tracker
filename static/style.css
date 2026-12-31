@@ -847,3 +847,16 @@ form.htmx-request button[type="submit"]::before {
 .people a[aria-current] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 .viewing { margin: 0 0 1rem; color: var(--on-surface-muted); overflow-wrap: anywhere; }
 a.btn-link { display: inline-block; text-decoration: none; }
+
+/* <account-sharing>, from homelab-rs. */
+account-sharing { display: block; }
+account-sharing[requests] { margin-bottom: 16px; }
+account-sharing:empty { display: none; }
+.sharing-list { list-style: none; margin: 0; padding: 0; }
+.sharing-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; overflow-wrap: anywhere; }
+.sharing-list li > span:first-child { flex: 1 1 12rem; }
+.sharing-buttons { display: flex; align-items: center; gap: 8px; }
+.sharing-ask { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.sharing-ask select { flex: 1 1 10rem; min-width: 0; }
+.sharing-connect a { color: var(--primary); }
+.sharing-problem { color: var(--gain); }

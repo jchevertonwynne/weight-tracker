@@ -33,8 +33,9 @@ on a loopback address only. `make run-accounts` signs in properly, with
 ## Whose data is whose
 
 People sign in through accounts. Every weigh-in, goal and marker belongs to one
-account, and someone can share all of theirs, from their account page, with a
-coach. The coach sees the same charts and history at `/u/{account}`, and can
+account, and someone can share all of theirs, from Settings, with a coach they
+are connected with at accounts. Either can ask, and the other has to agree. The
+panel is `<account-sharing>`, from homelab-rs. The coach sees the same charts and history at `/u/{account}`, and can
 change nothing.
 
 - **The database cannot be asked for "the entries".** Every query is a method

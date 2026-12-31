@@ -150,6 +150,7 @@ async fn who(args: &Args) -> Result<Who> {
             // So a copy of the real database shows what is in it.
             owner: true,
             settings: Default::default(),
+            people: vec![],
             access: vec![],
             expires_at: i64::MAX,
         }])));

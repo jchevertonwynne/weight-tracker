@@ -469,3 +469,9 @@ document.body.addEventListener('htmx:responseError', (event) => {
 document.body.addEventListener('htmx:sendError', (event) => {
 	if (event.detail.requestConfig.verb !== 'get') alert("That wasn't saved: you seem to be offline.");
 });
+
+// Who can be looked at is in the page, so agreeing to something, or ending it,
+// fetches it anew.
+document.addEventListener('sharingchange', (event) => {
+	if (event.detail !== 'ask') window.location.reload();
+});

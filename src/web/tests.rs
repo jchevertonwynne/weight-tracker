@@ -30,6 +30,7 @@ fn people() -> Who {
         account: person(id),
         owner: id == "owner",
         settings: Default::default(),
+        people: vec![],
         access,
         expires_at: i64::MAX,
     };

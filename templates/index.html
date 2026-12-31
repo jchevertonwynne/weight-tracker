@@ -47,6 +47,8 @@
 	</nav>
 	{% endif %}
 	<main class="container">
+		{#- Someone asking to be a coach, or for one; nothing at all otherwise. #}
+		{% if account.site.is_some() %}<account-sharing requests class="card" button="btn btn-primary btn-small" quiet="btn-text"></account-sharing>{% endif %}
 		{% if let Some(name) = account.of %}<p class="viewing">You're looking at {{ name }}'s weigh-ins. You can't change anything here.</p>{% endif %}
 		<div class="tab-panel" id="tab-log">
 			<section class="card">
@@ -98,5 +100,6 @@
 	<script src="/static/chart.min.js"></script>
 	<script src="/static/chart-app.js"></script>
 	<script src="/static/app.js"></script>
+	{% if account.site.is_some() %}<script src="/auth/sharing.js"></script>{% endif %}
 </body>
 </html>

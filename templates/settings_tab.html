@@ -4,13 +4,18 @@
 		<p>Signed in as {{ account.name }}.</p>
 		{% if let Some(site) = account.site %}
 		<div class="data-actions">
-			<a class="btn-text" href="{{ site }}">Account and sharing</a>
+			<a class="btn-text" href="{{ site }}">Your account</a>
 			<form method="post" action="/auth/logout"><button class="btn-text">Sign out</button></form>
 		</div>
-		<p class="empty">Share your weigh-ins with a coach from your account
-		page. They can look at everything here and change nothing.</p>
 		{% endif %}
 	</section>
+	{% if account.site.is_some() %}
+	<section class="card">
+		<h2>Sharing</h2>
+		<p class="empty">A coach can look at everything here and change nothing.</p>
+		<account-sharing button="btn btn-primary btn-small" quiet="btn-text"></account-sharing>
+	</section>
+	{% endif %}
 	<section class="card">
 		<h2>Data</h2>
 		<div class="data-actions">
