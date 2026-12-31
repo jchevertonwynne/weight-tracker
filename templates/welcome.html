@@ -7,22 +7,19 @@
 	<link rel="stylesheet" href="/static/style.css">
 	<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 	<link rel="manifest" href="/static/manifest.json">
-	<meta name="theme-color" content="#00695c">
+	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8f7">
+	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111615">
 	<link rel="apple-touch-icon" href="/static/icon-180.png">
 </head>
 <body>
-	<header class="app-bar">
-		<span class="app-bar-title">Weight Tracker</span>
-	</header>
-	<main class="container">
-		<section class="card">
-			<h2>Morning and evening weigh-ins</h2>
-			<p>Log your weight twice a day to see the trend, how much you
-			usually lose overnight, and whether you're on course for your
-			goal. You can let a coach see it too.</p>
-			<p><a class="btn btn-primary btn-link" href="/auth/login?next=/">Sign in</a></p>
-			<p class="empty">Accounts are by invitation.</p>
-		</section>
+	<main class="welcome">
+		<img src="/static/icon.svg" width="64" height="64" alt="">
+		<h1>Weight Tracker</h1>
+		<p>Weigh in twice a day to see the trend, how much you usually lose
+		overnight, and whether you're on course for your goal. You can let a
+		coach see it too.</p>
+		<a class="btn btn-primary" href="/auth/login?next=/">Sign in</a>
+		<p class="quiet">Accounts are by invitation.</p>
 	</main>
 </body>
 </html>

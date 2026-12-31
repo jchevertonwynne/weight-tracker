@@ -14,12 +14,22 @@ pub struct Summary {
     pub week: Option<Week>,
 }
 
-/// Whether the weigh-in for the current time of day is logged — shown even
-/// on a tracker too new for a weekly comparison.
+/// The weigh-in for the current time of day — shown even on a tracker too new
+/// for a weekly comparison.
 #[derive(Clone, Debug)]
 pub struct Today {
     pub period: Period,
-    pub logged: bool,
+    /// Today's, if it is in: the last, if there is more than one.
+    pub logged: Option<Logged>,
+    /// The last one of the same period on any earlier day, to compare a new
+    /// one with.
+    pub last: Option<Grams>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Logged {
+    pub id: i64,
+    pub weight: Grams,
 }
 
 #[derive(Clone, Debug)]
@@ -65,12 +75,20 @@ const MIN_KG_PER_WEEK: f64 = 0.01;
 
 pub fn summary(entries: &[Entry], goals: &[Goal], now: &Zoned) -> Summary {
     let period = Period::at(now);
+    let day = |e: &Entry| e.recorded_at.with_time_zone(now.time_zone().clone()).date();
+    let latest = |on_day: &dyn Fn(&Entry) -> bool| {
+        entries
+            .iter()
+            .filter(|e| e.period() == period && on_day(e))
+            .max_by_key(|e| e.recorded_at.timestamp())
+    };
     let today = Today {
         period,
-        logged: entries.iter().any(|e| {
-            e.period() == period
-                && e.recorded_at.with_time_zone(now.time_zone().clone()).date() == now.date()
+        logged: latest(&|e| day(e) == now.date()).map(|e| Logged {
+            id: e.id,
+            weight: e.weight,
         }),
+        last: latest(&|e| day(e) < now.date()).map(|e| e.weight),
     };
 
     let week_ago = now.checked_sub(Span::new().days(7)).ok();
@@ -192,13 +210,31 @@ mod tests {
     #[test]
     fn today() {
         let today = |entries: &[Entry], now| summary(entries, &[], &at(now)).today;
-        let t = today(&[entry(1, "2026-08-15 21:00", 82.0)], "2026-08-16 08:00");
-        assert_eq!((t.period, t.logged), (Period::Morning, false));
-        assert!(today(&[entry(1, "2026-08-16 07:15", 82.0)], "2026-08-16 09:30").logged);
+        let yesterday = entry(1, "2026-08-15 07:15", 82.0);
+        let this_morning = entry(2, "2026-08-16 07:15", 81.6);
+        let t = today(
+            &[entry(3, "2026-08-15 21:00", 83.0), yesterday.clone()],
+            "2026-08-16 08:00",
+        );
+        assert_eq!((t.period, t.logged), (Period::Morning, None));
+        assert_eq!(t.last, Some(Grams(82000)), "the last morning, not evening");
+        let t = today(
+            &[
+                entry(4, "2026-08-16 09:00", 81.5),
+                this_morning.clone(),
+                yesterday,
+            ],
+            "2026-08-16 09:30",
+        );
+        let logged = Logged {
+            id: 4,
+            weight: Grams(81500),
+        };
+        assert_eq!(t.logged, Some(logged));
+        assert_eq!(t.last, Some(Grams(82000)), "not today's own");
         // This morning's reading does not answer for this evening.
-        let t = today(&[entry(1, "2026-08-16 07:15", 82.0)], "2026-08-16 20:00");
-        assert_eq!((t.period, t.logged), (Period::Evening, false));
-        assert!(!today(&[entry(1, "2026-08-15 07:15", 82.0)], "2026-08-16 08:00").logged);
+        let t = today(&[this_morning], "2026-08-16 20:00");
+        assert_eq!((t.period, t.logged, t.last), (Period::Evening, None, None));
     }
 
     #[test]

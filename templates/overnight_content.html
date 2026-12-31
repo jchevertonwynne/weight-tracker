@@ -4,8 +4,6 @@
     depended on the range. Reads `stats` and `nights`, which the full page and
     the /overnight fragment both supply. -#}
 <div id="overnight-content">
-	<section class="card">
-		<h2>Overnight</h2>
 		{% if let Some(s) = stats %}
 			<div class="summary-stats" data-role="overnight-stats">
 				<div class="stat-tile">
@@ -32,10 +30,6 @@
 		{% else %}
 			<p class="empty">Not enough data yet — log an evening weigh-in followed by the next morning's to see overnight stats.</p>
 		{% endif %}
-	</section>
-
-	<section class="card">
-		<h2>Overnight history</h2>
 		{% if nights.is_empty() %}
 			<p class="empty">No overnight pairs in this range yet.</p>
 		{% else %}
@@ -58,5 +52,4 @@
 				</tbody>
 			</table>
 		{% endif %}
-	</section>
 </div>

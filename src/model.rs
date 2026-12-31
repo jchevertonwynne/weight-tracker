@@ -103,13 +103,6 @@ impl Period {
             Period::Evening => "evening",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Period::Morning => "Morning",
-            Period::Evening => "Evening",
-        }
-    }
 }
 
 impl fmt::Display for Period {

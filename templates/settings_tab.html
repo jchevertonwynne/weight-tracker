@@ -4,8 +4,8 @@
 		<p>Signed in as {{ account.name }}.</p>
 		{% if let Some(site) = account.site %}
 		<div class="data-actions">
-			<a class="btn-text" href="{{ site }}">Your account</a>
-			<form method="post" action="/auth/logout"><button class="btn-text">Sign out</button></form>
+			<a class="btn btn-second" href="{{ site }}">Your account</a>
+			<form method="post" action="/auth/logout"><button class="btn btn-second">Sign out</button></form>
 		</div>
 		{% endif %}
 	</section>
@@ -13,22 +13,22 @@
 	<section class="card">
 		<h2>Sharing</h2>
 		<p class="empty">A coach can look at everything here and change nothing.</p>
-		<account-sharing button="btn btn-primary btn-small" quiet="btn-text"></account-sharing>
+		<account-sharing button="btn btn-primary" quiet="btn btn-second"></account-sharing>
 	</section>
 	{% endif %}
 	<section class="card">
 		<h2>Data</h2>
 		<div class="data-actions">
-			<a class="btn-text" href="/export.csv">Export CSV</a>
-			<a class="btn-text" href="/import">Import CSV</a>
+			<a class="btn btn-second" href="/export.csv">Export CSV</a>
+			<a class="btn btn-second" href="/import">Import CSV</a>
 		</div>
 		<p class="empty">The CSV holds weigh-ins only, not goals, markers or
 		period overrides.</p>
 	</section>
 	<section class="card">
-		<h2>Danger zone</h2>
+		<h2>Delete everything</h2>
 		<p class="empty">Permanently deletes all your entries, goals and markers. This cannot be undone.</p>
-		<form method="post" action="/settings/delete-all" class="entry-form">
+		<form method="post" action="/settings/delete-all" class="stack">
 			<label class="field">
 				<span>Type DELETE to confirm</span>
 				<input type="text" id="confirm-delete-input" autocomplete="off">

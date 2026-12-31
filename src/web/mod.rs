@@ -15,7 +15,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use jiff::Zoned;
 
 use crate::db::Db;
@@ -117,9 +117,7 @@ impl Server {
             .route("/entries", post(handlers::add_entry))
             .route(
                 "/entries/{id}",
-                get(handlers::show_entry)
-                    .put(handlers::update_entry)
-                    .delete(handlers::delete_entry),
+                put(handlers::update_entry).delete(handlers::delete_entry),
             )
             .route("/entries/{id}/edit", get(handlers::edit_entry))
             .route("/goals", post(handlers::add_goal))

@@ -191,7 +191,7 @@ async fn a_coach_can_look_and_nobody_else_can() {
         let (theirs, none) = (t.ask(&path, STRANGER).await, t.ask(&none, STRANGER).await);
         assert_eq!((theirs.status, theirs.body), (none.status, none.body));
     }
-    assert!(t.ask("/u/sam", COACH).await.text().contains("82.4 kg"));
+    assert!(t.ask("/u/sam", COACH).await.text().contains("82.4"));
 }
 
 // By any route there is, with ids that are real.
@@ -220,9 +220,8 @@ async fn nobody_can_change_somebody_elses_data() {
                 let res = t.form_as(user, method, &path, fields).await;
                 assert_eq!(res.status, want, "{method} {path} as {user}");
             }
-            for path in [path.clone(), format!("{path}/edit")] {
-                assert_eq!(t.ask(&path, user).await.status, want, "{path} as {user}");
-            }
+            let edit = format!("{path}/edit");
+            assert_eq!(t.ask(&edit, user).await.status, want, "{edit} as {user}");
             // And there is no such thing under a coach's view.
             for method in ["POST", "PUT", "DELETE"] {
                 let under = format!("/u/sam{path}");
@@ -294,7 +293,7 @@ async fn a_coachs_page_is_read_only() {
         "hx-delete",
         "/edit\"",
         "method=\"post\"",
-        "log-fab",
+        "log-dialog",
     ] {
         assert!(
             own.contains(change),
@@ -380,9 +379,9 @@ async fn the_owner_finds_the_data_from_before_accounts() {
         db: db.book(SAM),
         server,
     };
-    assert!(!t.ask("/", SAM).await.text().contains("82.4 kg"));
-    assert!(t.ask("/", "owner").await.text().contains("82.4 kg"));
-    assert!(!t.ask("/", SAM).await.text().contains("82.4 kg"));
+    assert!(!t.ask("/", SAM).await.text().contains("82.4"));
+    assert!(t.ask("/", "owner").await.text().contains("82.4"));
+    assert!(!t.ask("/", SAM).await.text().contains("82.4"));
 }
 
 // With no Access in front, its header is only what a visitor says.
@@ -668,16 +667,15 @@ async fn mutations_preserve_the_selected_date_range() {
 }
 
 #[tokio::test]
-async fn edit_and_cancel_render_the_row() {
+async fn a_weigh_in_opens_to_be_changed() {
     let t = server();
     t.create(&pairs(&entry_form("82.4"))).await;
     let id = t.db.entries().await.unwrap()[0].id;
     let edit = t.ask(&format!("/entries/{id}/edit"), SAM).await.text();
-    assert!(edit.contains(r#"value="82.4""#) && edit.contains("entry-row-editing"));
-    let row = t.ask(&format!("/entries/{id}"), SAM).await.text();
-    assert!(row.contains(&format!(r#"id="entry-{id}""#)) && !row.contains("entry-row-editing"));
+    assert!(
+        edit.contains(r#"value="82.4""#) && edit.contains(&format!(r#"hx-put="/entries/{id}""#))
+    );
     assert_eq!(t.ask("/entries/999/edit", SAM).await.status, 404);
-    assert_eq!(t.ask("/entries/999", SAM).await.status, 404);
 }
 
 #[tokio::test]
@@ -805,7 +803,7 @@ async fn index_renders_a_whole_page() {
     assert_eq!(res.status, 200);
     assert_eq!(res.headers["content-type"], "text/html; charset=utf-8");
     let body = res.text();
-    assert!(body.contains("82.4 kg") && body.contains("Weight Tracker"));
+    assert!(body.contains("82.4") && body.contains("Weight Tracker"));
     assert!(
         body.trim_end().ends_with("</html>"),
         "a partial page was sent"
@@ -843,7 +841,7 @@ async fn chart_and_overnight_windows_return_json() {
     let res = t.ask("/overnight?range=all", SAM).await;
     assert!(res.text().contains(r#"id="overnight-content""#));
     let res = t.ask("/summary", SAM).await;
-    assert!(res.text().contains("today-status"));
+    assert!(res.text().contains("quick-log"));
 }
 
 #[tokio::test]

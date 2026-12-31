@@ -9,7 +9,8 @@
 	    worker; it was simply never declared as the favicon. #}
 	<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 	<link rel="manifest" href="/static/manifest.json">
-	<meta name="theme-color" content="#00695c">
+	<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8f7">
+	<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111615">
 	<meta name="apple-mobile-web-app-capable" content="yes">
 	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 	<meta name="apple-mobile-web-app-title" content="Weight">
@@ -38,9 +39,7 @@
 {#- data-base: what the scripts put in front of the addresses they fetch, so a
     coach's page asks for the data it is showing and not the coach's own. #}
 <body data-base="{{ base }}">
-	<header class="app-bar">
-		<span class="app-bar-title">Weight Tracker</span>
-	</header>
+	<h1 class="visually-hidden">Weight Tracker</h1>
 	{% if !account.people.is_empty() %}
 	<nav class="people" aria-label="Whose weigh-ins">
 		{% for p in account.people %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}
@@ -48,25 +47,73 @@
 	{% endif %}
 	<main class="container">
 		{#- Someone asking to be a coach, or for one; nothing at all otherwise. #}
-		{% if account.site.is_some() %}<account-sharing requests class="card" button="btn btn-primary btn-small" quiet="btn-text"></account-sharing>{% endif %}
+		{% if account.site.is_some() %}<account-sharing requests class="card" button="btn btn-primary" quiet="btn btn-second"></account-sharing>{% endif %}
 		{% if let Some(name) = account.of %}<p class="viewing">You're looking at {{ name }}'s weigh-ins. You can't change anything here.</p>{% endif %}
 		<div class="tab-panel" id="tab-log">
-			<section class="card">
-				<h2>Weekly summary</h2>
-				<div hx-get="{{ base }}/summary" hx-trigger="entries-changed from:body, time-passed from:body" hx-swap="innerHTML">
-					{% include "summary.html" %}
-				</div>
+			{#- Not refreshed by the clock while there is a weight in the box. #}
+			<section class="card" id="summary" hx-get="{{ base }}/summary" hx-trigger="entries-changed from:body, goals-changed from:body, time-passed[!document.getElementById('quick-weight')?.value] from:body" hx-swap="innerHTML">
+				{% include "summary.html" %}
 			</section>
 			{% include "trend_card.html" %}
-			{% if edit %}{% include "markers_form_card.html" %}{% endif %}
-			{% include "markers_list.html" %}
-			{% if edit %}{% include "goal_form_card.html" %}{% endif %}
-			{% include "goals_list.html" %}
+			<details class="card fold">
+				<summary><h2>Goal</h2></summary>
+				{% if edit %}
+				<form id="goal-form" class="pair"
+					hx-post="/goals"
+					hx-target="#goals-list"
+					hx-swap="outerHTML"
+					hx-on::after-request="if(event.detail.successful) this.reset()">
+					<label class="field"><span>Weight (kg)</span>
+						<input type="number" inputmode="decimal" step="0.1" min="0" name="weight_kg" required></label>
+					<label class="field"><span>From</span>
+						<input type="date" name="effective_from" value="{{ now_date }}" required></label>
+					<button type="submit" class="btn btn-primary">Set goal</button>
+				</form>
+				{% endif %}
+				{% include "goals_list.html" %}
+			</details>
+			<details class="card fold">
+				<summary><h2>Markers</h2></summary>
+				<p class="quiet">A note on a date, drawn on the chart.</p>
+				{% if edit %}
+				<form id="marker-form" class="pair"
+					hx-post="/markers"
+					hx-target="#markers-list"
+					hx-swap="outerHTML"
+					hx-on::after-request="if(event.detail.successful) this.reset()">
+					<label class="field"><span>Note</span>
+						<input type="text" name="note" placeholder="Started a new diet" autocomplete="off" required></label>
+					<label class="field"><span>Date</span>
+						<input type="date" name="date" value="{{ now_date }}" required></label>
+					<button type="submit" class="btn btn-primary">Add marker</button>
+				</form>
+				{% endif %}
+				{% include "markers_list.html" %}
+			</details>
 		</div>
 
 		<div class="tab-panel" id="tab-history" hidden>
-			{% include "entries_filter.html" %}
-			{% include "entries_list.html" %}
+			<section class="card">
+				<h2 class="visually-hidden">History</h2>
+				{#- time-passed (see static/app.js) re-renders the list so its
+				    "Today" and "Yesterday" follow the clock. #}
+				<form id="entries-filter" class="controls"
+					hx-get="{{ base }}/entries"
+					hx-target="#entries-list"
+					hx-swap="outerHTML"
+					hx-trigger="change, time-passed from:body">
+					{% let picker = history_range %}{% include "time_range_picker.html" %}
+					<label class="field">
+						<span class="visually-hidden">Period</span>
+						<select name="period" autocomplete="off">
+							<option value="" selected>Both</option>
+							<option value="morning">Mornings</option>
+							<option value="evening">Evenings</option>
+						</select>
+					</label>
+				</form>
+				{% include "entries_list.html" %}
+			</section>
 		</div>
 
 		{% include "overnight_tab.html" %}
@@ -74,26 +121,14 @@
 		{% if edit %}{% include "settings_tab.html" %}{% endif %}
 	</main>
 
-	{% if edit %}
-	{% include "log_dialog.html" %}
-
-	<button type="button" class="fab" id="log-fab" aria-label="Log a weigh-in">+</button>
-	{% endif %}
+	{% if edit %}{% include "log_dialog.html" %}{% endif %}
 
 	<nav class="tab-bar">
-		<button type="button" class="tab-btn active" data-tab="log">
-			<span class="tab-icon">📝</span><span>Log</span>
-		</button>
-		<button type="button" class="tab-btn" data-tab="history">
-			<span class="tab-icon">📋</span><span>History</span>
-		</button>
-		<button type="button" class="tab-btn" data-tab="overnight">
-			<span class="tab-icon">⚖️</span><span>Overnight</span>
-		</button>
+		<button type="button" class="tab-btn active" data-tab="log"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4zM10 20v-6h4v6"/></svg><span>Today</span></button>
+		<button type="button" class="tab-btn" data-tab="history"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>History</span></button>
+		<button type="button" class="tab-btn" data-tab="overnight"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><span>Overnight</span></button>
 		{% if edit %}
-		<button type="button" class="tab-btn" data-tab="settings">
-			<span class="tab-icon">⚙</span><span>Settings</span>
-		</button>
+		<button type="button" class="tab-btn" data-tab="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg><span>Settings</span></button>
 		{% endif %}
 	</nav>
 

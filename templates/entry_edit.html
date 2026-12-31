@@ -1,0 +1,26 @@
+<h2>Change this weigh-in</h2>
+<form class="stack" hx-put="/entries/{{ row.id }}" hx-target="#entries-list" hx-swap="outerHTML" hx-include="#entries-filter">
+	{#- step="any", not "0.1": the value is the stored weight rendered back
+	    to kilograms, which for an imported or unit-converted entry can
+	    carry three decimals (81.647). A 0.1 step would make the browser
+	    reject saving an untouched one. #}
+	<label class="field"><span>Weight (kg)</span>
+		<input type="number" inputmode="decimal" step="any" min="0" name="weight_kg" value="{{ row.weight.input() }}" required autofocus></label>
+	<div class="pair">
+		<label class="field"><span>Date</span>
+			<input type="date" name="recorded_at_date" value="{{ row.recorded_at.ymd() }}" required></label>
+		<label class="field"><span>Time</span>
+			<input type="time" name="recorded_at_time" value="{{ row.recorded_at.hm() }}" required></label>
+	</div>
+	<label class="field"><span>Counts as</span>
+		<select name="period_override">
+			<option value="" {% if row.override_value().is_empty() %}selected{% endif %}>Whichever the time says</option>
+			<option value="morning" {% if row.override_value() == "morning" %}selected{% endif %}>Morning</option>
+			<option value="evening" {% if row.override_value() == "evening" %}selected{% endif %}>Evening</option>
+		</select></label>
+	<div class="buttons">
+		<button type="submit" class="btn btn-primary">Save</button>
+		<button type="button" class="btn btn-second" data-close>Cancel</button>
+		<button type="button" class="btn btn-second btn-danger" hx-delete="/entries/{{ row.id }}" hx-target="#entries-list" hx-swap="outerHTML" hx-include="#entries-filter" hx-confirm="Delete this weigh-in?">Delete</button>
+	</div>
+</form>

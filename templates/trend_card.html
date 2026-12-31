@@ -1,41 +1,33 @@
+{#- The chart, then what it shows: it is looked at every day, and its settings
+    are changed once in a while. #}
 <section class="card" id="trend-card">
-	<h2>Trend</h2>
-	<form id="chart-controls" class="chart-controls">
-		<div class="chart-controls-row">
-			{% let picker = chart_range %}{% include "time_range_picker.html" %}
-			<label class="field">
-				<span>Series</span>
-				<select name="series" autocomplete="off">
-					<option value="morning" selected>Morning only</option>
-					<option value="evening">Evening only</option>
-					<option value="morning-delta">Morning deltas</option>
-					<option value="evening-delta">Evening deltas</option>
-					<option value="overnight">Overnight change</option>
-					<option value="daily">Daily change</option>
-					<option value="all">All weigh-ins</option>
-				</select>
-			</label>
-		</div>
-		<div class="chart-controls-row">
-			<label class="field field-checkbox">
-				<input type="checkbox" name="show-raw" checked autocomplete="off">
-				<span>Show raw data</span>
-			</label>
-			<label class="field field-checkbox">
-				<input type="checkbox" name="show-trend" checked autocomplete="off">
-				<span>Show trend line</span>
-			</label>
-			<label class="field field-checkbox">
-				<input type="checkbox" name="show-projection" autocomplete="off">
-				<span>Show projection</span>
-			</label>
-		</div>
-	</form>
-	<canvas id="weight-chart"></canvas>
+	<h2 class="visually-hidden">Chart</h2>
+	<div class="chart-box"><canvas id="weight-chart"></canvas></div>
 	<p class="empty" id="chart-empty" hidden></p>
-	<p class="empty" id="marker-note" hidden></p>
+	<p id="marker-note" hidden></p>
 	{#- Populated by chart-app.js from the same markers the chart draws,
 	     so it always lists exactly what is on the plot. The inline labels
 	     get dropped when dates crowd together; this does not. #}
 	<ul class="marker-legend" id="marker-legend" aria-label="Markers on this chart" hidden></ul>
+	<form id="chart-controls" class="controls">
+		{% let picker = chart_range %}{% include "time_range_picker.html" %}
+		<label class="field">
+			<span class="visually-hidden">Series</span>
+			<select name="series" autocomplete="off">
+				<option value="morning" selected>Mornings</option>
+				<option value="evening">Evenings</option>
+				<option value="morning-delta">Morning deltas</option>
+				<option value="evening-delta">Evening deltas</option>
+				<option value="overnight">Overnight change</option>
+				<option value="daily">Daily change</option>
+				<option value="all">All weigh-ins</option>
+			</select>
+		</label>
+		<details class="options">
+			<summary>What to show</summary>
+			<label class="check"><input type="checkbox" name="show-raw" checked autocomplete="off"> Each weigh-in</label>
+			<label class="check"><input type="checkbox" name="show-trend" checked autocomplete="off"> Trend</label>
+			<label class="check"><input type="checkbox" name="show-projection" autocomplete="off"> Where it's heading</label>
+		</details>
+	</form>
 </section>

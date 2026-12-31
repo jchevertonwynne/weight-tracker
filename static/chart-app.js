@@ -227,8 +227,8 @@
 	function pointRadiusFor(count) {
 		if (count > 200) return 1;
 		if (count > 90) return 2;
-		if (count > 30) return 3;
-		return 4;
+		if (count > 30) return 2.5;
+		return 3;
 	}
 
 	// lineWidthFor thins the raw-data connecting line as point count grows —
@@ -237,8 +237,7 @@
 	function lineWidthFor(count) {
 		if (count > 200) return 0.75;
 		if (count > 90) return 1;
-		if (count > 30) return 1.5;
-		return 2;
+		return 1;
 	}
 
 // Time-axis ticks that land on calendar boundaries rather than on round
@@ -353,6 +352,11 @@ function calendarTicks(axis) {
 	axis.ticks = (chosen.length ? chosen : [min, max]).map((value) => ({ value }));
 }
 
+	function labelRoom(data) {
+		if ((data.markers || []).length) return 18 + markerLabelRows * markerLabelRowHeight;
+		return yearBoundaries(data.xMin, data.xMax).length ? 18 + markerLabelRows * markerLabelRowHeight : 6;
+	}
+
 	function buildConfig(data) {
 		const hasSplitTrend = (data.trendMorning && data.trendMorning.length >= 2) || (data.trendEvening && data.trendEvening.length >= 2);
 		const trendAvailable = !data.isBar && ((data.trend && data.trend.length >= 2) || hasSplitTrend);
@@ -399,6 +403,7 @@ function calendarTicks(axis) {
 						borderWidth: lineWidthFor(morningPoints.length),
 						pointBackgroundColor: cssVar('--morning'),
 						pointRadius: pointRadiusFor(morningPoints.length),
+						pointBorderWidth: 0,
 						pointHoverRadius: 6,
 						tension: 0,
 					});
@@ -410,6 +415,7 @@ function calendarTicks(axis) {
 						borderWidth: lineWidthFor(eveningPoints.length),
 						pointBackgroundColor: cssVar('--evening'),
 						pointRadius: pointRadiusFor(eveningPoints.length),
+						pointBorderWidth: 0,
 						pointHoverRadius: 6,
 						tension: 0,
 					});
@@ -422,6 +428,7 @@ function calendarTicks(axis) {
 						borderWidth: lineWidthFor(data.points.length),
 						pointBackgroundColor: data.points.map((p) => colorFor(p.color)),
 						pointRadius: pointRadiusFor(data.points.length),
+						pointBorderWidth: 0,
 						pointHoverRadius: 6,
 						tension: 0,
 					});
@@ -438,7 +445,7 @@ function calendarTicks(axis) {
 						label: 'Morning trend',
 						data: data.trendMorning,
 						borderColor: cssVar('--morning'),
-						borderWidth: 2.5,
+						borderWidth: 3,
 						pointRadius: 0,
 						tension: 0.2,
 					});
@@ -449,7 +456,7 @@ function calendarTicks(axis) {
 						label: 'Evening trend',
 						data: data.trendEvening,
 						borderColor: cssVar('--evening'),
-						borderWidth: 2.5,
+						borderWidth: 3,
 						pointRadius: 0,
 						tension: 0.2,
 					});
@@ -460,7 +467,7 @@ function calendarTicks(axis) {
 						label: 'Trend',
 						data: data.trend,
 						borderColor: cssVar('--primary'),
-						borderWidth: 2.5,
+						borderWidth: 3,
 						pointRadius: 0,
 						tension: 0.2,
 					});
@@ -525,13 +532,16 @@ function calendarTicks(axis) {
 			data: { datasets },
 			options: {
 				responsive: true,
+				// The box it is in has the height; see .chart-box.
+				maintainAspectRatio: false,
 				animation: false,
 				interaction: { mode: 'nearest', intersect: false, axis: 'x' },
 				// Reserves room above the plot area for markerLinesPlugin's
 				// (possibly stacked, see markerLabelRows) labels plus one
 				// more row above those for yearBoundariesPlugin's year
 				// labels, so neither ever overlaps the topmost data points.
-				layout: { padding: { top: 18 + markerLabelRows * markerLabelRowHeight } },
+				// Only when there is something to label, or it is a gap.
+				layout: { padding: { top: labelRoom(data) } },
 				scales: {
 					x: {
 						type: 'linear',
@@ -559,7 +569,7 @@ function calendarTicks(axis) {
 						grid: { color: cssVar('--chart-grid') },
 						ticks: {
 							color: cssVar('--on-surface-muted'),
-							callback: (value) => value.toFixed(1) + ' kg',
+							callback: (value, i, ticks) => value.toFixed(ticks.every((t) => Number.isInteger(t.value)) ? 0 : 1),
 						},
 					},
 				},

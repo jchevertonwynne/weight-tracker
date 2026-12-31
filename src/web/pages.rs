@@ -81,7 +81,7 @@ pub struct Index {
     pub base: String,
     pub now_date: String,
     pub now_time: String,
-    pub rows: Vec<history::Row>,
+    pub days: Vec<history::Day>,
     pub goals: Vec<goals::Row>,
     pub markers: Vec<Marker>,
     pub summary: Summary,
@@ -96,19 +96,12 @@ pub struct Index {
 #[template(path = "entries_list.html")]
 pub struct EntriesList {
     pub edit: bool,
-    pub rows: Vec<history::Row>,
+    pub days: Vec<history::Day>,
 }
 
 #[derive(Template)]
-#[template(path = "row.html")]
-pub struct EntryRow {
-    pub edit: bool,
-    pub row: history::Row,
-}
-
-#[derive(Template)]
-#[template(path = "row_edit.html")]
-pub struct EntryRowEdit {
+#[template(path = "entry_edit.html")]
+pub struct EntryEdit {
     pub row: history::Row,
 }
 
@@ -155,6 +148,7 @@ pub struct MarkerRowEdit {
 #[derive(Template)]
 #[template(path = "summary.html")]
 pub struct SummaryCard {
+    pub edit: bool,
     pub summary: Summary,
 }
 

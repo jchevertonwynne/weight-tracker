@@ -7,13 +7,10 @@
 	<link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-	<header class="app-bar">
-		<span class="app-bar-title">Weight Tracker</span>
-	</header>
 	<main class="container">
 		<section class="card">
 			<h2>Import CSV</h2>
-			<form method="post" action="/import" enctype="multipart/form-data" class="entry-form">
+			<form method="post" action="/import" enctype="multipart/form-data" class="stack">
 				<label class="field">
 					<span>CSV file</span>
 					<input type="file" name="file" accept=".csv" required>
@@ -28,7 +25,7 @@
 				</label>
 				<button type="submit" class="btn btn-primary">Import</button>
 			</form>
-			<p><a class="btn-text" href="/">Back</a></p>
+			<p><a class="btn btn-second" href="/">Back</a></p>
 		</section>
 	</main>
 </body>

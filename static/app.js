@@ -44,34 +44,72 @@ window.addEventListener('popstate', () => activateTab(tabFromURL()));
 
 activateTab(tabFromURL());
 
-// The log dialog and the settings tab are only on your own page, not on one a
-// coach is looking at.
-const logDialog = document.getElementById('log-dialog');
-if (logDialog) initLogDialog();
-function initLogDialog() {
-	const recordedAtDate = document.getElementById('recorded-at-date');
-	const recordedAtTime = document.getElementById('recorded-at-time');
-	function pad(n) { return String(n).padStart(2, '0'); }
-	document.getElementById('log-fab').addEventListener('click', () => {
-		const d = new Date();
-		recordedAtDate.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-		recordedAtTime.value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-		logDialog.showModal();
-	});
-	document.getElementById('log-cancel').addEventListener('click', () => logDialog.close());
+// ---------------------------------------------------------------- logging
+
+function pad(n) { return String(n).padStart(2, '0'); }
+function nowFields() {
+	const d = new Date();
+	return {
+		date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+		time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+	};
+}
+
+document.addEventListener('click', (event) => {
+	if (event.target.closest('[data-open="log-dialog"]')) {
+		const now = nowFields();
+		document.getElementById('recorded-at-date').value = now.date;
+		document.getElementById('recorded-at-time').value = now.time;
+		// Whatever was typed into the quick box comes along.
+		const typed = document.getElementById('quick-weight')?.value;
+		if (typed) document.querySelector('#entry-form [name=weight_kg]').value = typed;
+		document.getElementById('log-dialog').showModal();
+	}
+	if (event.target.closest('[data-close]')) event.target.closest('dialog').close();
 
 	// Click outside to dismiss. A backdrop click lands on the dialog element
-	// itself, but so does a click on the card's own padding, hence the rect
-	// check — and a keyboard-activated button reports (0, 0), which the target
-	// check keeps from reading as a click on the backdrop.
-	logDialog.addEventListener('click', (event) => {
-		if (event.target !== logDialog) return;
-		const box = logDialog.getBoundingClientRect();
+	// itself, but so does a click on its own padding, hence the rect check —
+	// and a keyboard-activated button reports (0, 0), which the target check
+	// keeps from reading as a click on the backdrop.
+	if (event.target.matches('dialog[open]')) {
+		const box = event.target.getBoundingClientRect();
 		const outside = event.clientX < box.left || event.clientX > box.right ||
 			event.clientY < box.top || event.clientY > box.bottom;
-		if (outside) logDialog.close();
-	});
-}
+		if (outside) event.target.close();
+	}
+});
+
+// The quick box is always for now, so the time is filled in as it is sent and
+// not when the page was opened. And a slip of the thumb there (8.2, 822) is
+// easy to make and would bend the chart, so a weight nowhere near the last one
+// is asked about. Capture, to be ahead of htmx.
+const UNLIKELY_KG = 5;
+document.addEventListener('submit', (event) => {
+	if (event.target.id !== 'quick-log') return;
+	const { elements } = event.target;
+	const kg = Number(elements.weight_kg.value);
+	const last = Number(elements.weight_kg.dataset.last);
+	if (last && Math.abs(kg - last) > UNLIKELY_KG && !confirm(`${kg} kg? Last time was ${last} kg.`)) {
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		return;
+	}
+	const now = nowFields();
+	elements.recorded_at_date.value = now.date;
+	elements.recorded_at_time.value = now.time;
+}, true);
+
+document.body.addEventListener('htmx:afterSwap', (event) => {
+	if (event.detail.target.id === 'edit-body') document.getElementById('edit-dialog').showModal();
+});
+document.body.addEventListener('htmx:afterRequest', (event) => {
+	const { elt, successful, requestConfig } = event.detail;
+	if (!successful || requestConfig.verb === 'get') return;
+	const dialog = elt.closest('dialog');
+	if (!dialog) return;
+	dialog.close();
+	dialog.querySelector('#entry-form')?.reset();
+});
 
 const confirmInput = document.getElementById('confirm-delete-input');
 const confirmBtn = document.getElementById('confirm-delete-btn');

@@ -1,5 +1,4 @@
-<section class="card" id="goals-list">
-	<h2>Goal history</h2>
+<div id="goals-list">
 	{% if goals.is_empty() %}
 		<p class="empty">No goal set yet.</p>
 	{% else %}
@@ -7,4 +6,4 @@
 			{% for row in goals %}{% include "goal_row.html" %}{% endfor %}
 		</div>
 	{% endif %}
-</section>
+</div>

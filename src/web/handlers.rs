@@ -47,18 +47,14 @@ pub async fn index(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
     // says. The chart is drawn by the browser from /chart, with the same
     // range.
     let nights = overnight::nights(&timeline, &overnight_range.window(&now));
-    let rows = history::filter(
-        history::rows(&timeline, &now),
-        None,
-        &history_range.window(&now),
-    );
+    let rows = history::filter(history::rows(&timeline), None, &history_range.window(&now));
     html(&pages::Index {
         account: pages::Account::new(&s, &v),
         edit: v.edit(),
         base: v.base.clone(),
         now_date: now.ymd(),
         now_time: now.hm(),
-        rows,
+        days: history::days(rows, &now),
         goals: goals::rows(&goal_list, &now),
         summary: summary::summary(&entries, &goal_list, &now),
         markers,
@@ -104,6 +100,7 @@ fn json(data: &impl Serialize) -> Result {
 pub async fn summary(State(s): S, v: View) -> Result {
     let (entries, goal_list) = tokio::try_join!(v.book.entries(), v.book.goals())?;
     html(&pages::SummaryCard {
+        edit: v.edit(),
         summary: summary::summary(&entries, &goal_list, &s.now()),
     })
 }
@@ -143,10 +140,10 @@ async fn history(s: &Server, v: &View, method: &Method, fields: &Fields) -> Resu
         fields.get("until"),
     );
     let period = fields.get("period").parse::<Period>().ok();
-    let rows = history::rows(&Timeline::new(&v.book.entries().await?), &now);
+    let rows = history::rows(&Timeline::new(&v.book.entries().await?));
     let mut res = html(&pages::EntriesList {
         edit: v.edit(),
-        rows: history::filter(rows, period, &range.window(&now)),
+        days: history::days(history::filter(rows, period, &range.window(&now)), &now),
     })?;
     // Only a change to the data redraws the summary and the charts; a plain
     // GET — a filter change, or the refresh that keeps "Today" current —
@@ -190,26 +187,13 @@ pub async fn delete_entry(
     history(&s, &v, &method, &fields).await
 }
 
-/// One history row, with its change worked out against the rest.
-async fn history_row(s: &Server, v: &View, id: i64) -> Result<history::Row> {
-    let timeline = Timeline::new(&v.book.entries().await?);
-    history::rows(&timeline, &s.now())
+/// What a weight opens to change it, in a dialog.
+pub async fn edit_entry(Mine(v): Mine, Id(id): Id) -> Result {
+    let row = history::rows(&Timeline::new(&v.book.entries().await?))
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or(Error::NotFound)
-}
-
-pub async fn edit_entry(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
-    html(&pages::EntryRowEdit {
-        row: history_row(&s, &v, id).await?,
-    })
-}
-
-pub async fn show_entry(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
-    html(&pages::EntryRow {
-        edit: true,
-        row: history_row(&s, &v, id).await?,
-    })
+        .ok_or(Error::NotFound)?;
+    html(&pages::EntryEdit { row })
 }
 
 /// The goals card. goals-changed redraws the chart, which draws the goal.

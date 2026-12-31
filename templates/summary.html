@@ -1,50 +1,51 @@
-<p class="today-status {% if summary.today.logged %}today-status-done{% else %}today-status-todo{% endif %}">
-	{%- if summary.today.logged %}Today's {{ summary.today.period }} weigh-in is logged.{% else %}No {{ summary.today.period }} weigh-in logged yet today.{% endif -%}
-</p>
-{% if let Some(week) = summary.week %}
-	<div class="summary-stats">
-		<div class="stat-tile">
-			<span class="stat-label">This week (morning avg)</span>
-			<span class="stat-value">{{ "{:.1} kg"|format(week.average) }}</span>
+{#- The top of the Today tab: this time of day's weigh-in, then the week. Logging
+    is a number and a button, for now: static/app.js fills in the date and time
+    as it is sent. #}
+<div class="today">
+	{% if let Some(logged) = summary.today.logged %}
+	<div class="logged">
+		<div>
+			<p class="quiet">This {{ summary.today.period }}</p>
+			<p class="figure">{{ logged.weight }} <small>kg</small></p>
 		</div>
-		{% if let Some(last) = week.last_week %}
-			<div class="stat-tile">
-				<span class="stat-label">Last week</span>
-				<span class="stat-value">{{ "{:.1} kg"|format(last) }}</span>
-			</div>
-			<div class="stat-tile">
-				<span class="stat-label">Change</span>
-				<span class="chip {% if week.average - last < 0.0 %}chip-loss{% else %}chip-gain{% endif %}">{{ "{:+.1} kg"|format(week.average - last) }}</span>
-			</div>
-		{% else %}
-			<p class="empty">Not enough data from last week yet for a comparison.</p>
-		{% endif %}
-		{% if let Some(goal) = week.goal %}
-			{% match goal.outlook %}
-			{% when Outlook::Reached %}
-				<div class="stat-tile">
-					<span class="stat-label">Goal ({{ goal.weight }} kg)</span>
-					<span class="chip chip-loss">Reached</span>
-				</div>
-			{% when Outlook::Remaining { remaining, eta } %}
-				<div class="stat-tile">
-					<span class="stat-label">Goal ({{ goal.weight }} kg)</span>
-					<span class="stat-value">{{ "{:.1} kg to go"|format(remaining) }}</span>
-				</div>
-				{% match eta %}
-				{% when Eta::By(when) %}
-					<div class="stat-tile">
-						<span class="stat-label">Estimated</span>
-						<span class="stat-value">{{ when.date_label() }}</span>
-					</div>
-				{% when Eta::NoRateYet %}
-					<p class="empty">Not enough data yet for a goal estimate.</p>
-				{% when Eta::NotTrending %}
-					<p class="empty">Not currently trending toward your goal.</p>
-				{% endmatch %}
-			{% endmatch %}
+		{% if edit %}
+		<div class="actions">
+			<button type="button" class="btn btn-second" hx-get="/entries/{{ logged.id }}/edit" hx-target="#edit-body">Change</button>
+			<button type="button" class="btn-text" data-open="log-dialog">Log another</button>
+		</div>
 		{% endif %}
 	</div>
+	{% else if edit %}
+	<form class="quick" id="quick-log" hx-post="/entries" hx-target="#entries-list" hx-swap="outerHTML" hx-include="#entries-filter" hx-disabled-elt="find button[type='submit']">
+		<label for="quick-weight">This {{ summary.today.period }}'s weight</label>
+		<div class="quick-row">
+			<div class="with-unit"><input type="number" inputmode="decimal" enterkeyhint="done" step="0.1" min="0" id="quick-weight" name="weight_kg" required autocomplete="off"{% if let Some(last) = summary.today.last %} placeholder="{{ last }}" data-last="{{ last }}"{% endif %}><span>kg</span></div>
+			<button type="submit" class="btn btn-primary">Log</button>
+		</div>
+		<input type="hidden" name="recorded_at_date"><input type="hidden" name="recorded_at_time">
+		<button type="button" class="btn-text" data-open="log-dialog">For another time</button>
+	</form>
+	{% else %}
+	<p class="quiet">Nothing logged this {{ summary.today.period }} yet.</p>
+	{% endif %}
+</div>
+{% if let Some(week) = summary.week %}
+<div class="week">
+	<p><strong>{{ "{:.1} kg"|format(week.average) }}</strong> average this week{% if let Some(last) = week.last_week %}, <span class="{% if week.average - last < 0.0 %}loss{% else %}gain{% endif %}">{{ "{:.1} kg"|format((week.average - last).abs()) }} {% if week.average - last < 0.0 %}down{% else %}up{% endif %}</span> on last week{% endif %}.</p>
+	{% if let Some(goal) = week.goal %}
+	<p>
+		{%- match goal.outlook %}
+		{%- when Outlook::Reached %}<span class="loss">You're at your goal</span> of {{ goal.weight }} kg.
+		{%- when Outlook::Remaining { remaining, eta } %}<strong>{{ "{:.1} kg"|format(remaining) }}</strong> to go to {{ goal.weight }} kg
+			{%- match eta %}
+			{%- when Eta::By(when) %}, around {{ when.strftime("%-d %B %Y") }} at this rate.
+			{%- when Eta::NoRateYet %}.
+			{%- when Eta::NotTrending %}, though you're not heading there just now.
+			{%- endmatch %}
+		{%- endmatch %}</p>
+	{% endif %}
+	<p class="quiet">Averages are of your mornings.</p>
+</div>
 {% else %}
-	<p class="empty">Not enough morning weigh-ins this week yet for a trend comparison.</p>
+<p class="quiet">Log a few mornings to see how your week compares.</p>
 {% endif %}

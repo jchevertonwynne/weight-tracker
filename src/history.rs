@@ -15,8 +15,6 @@ pub struct Row {
     pub period: Period,
     pub period_override: Option<Period>,
     pub weight: Grams,
-    /// "Today 07:15", "Yesterday 21:40", or the full date.
-    pub when: String,
     /// On a morning: the change from the evening before.
     pub overnight: Option<Grams>,
     /// On an evening: the change from that day's morning.
@@ -33,7 +31,7 @@ impl Row {
 /// Every entry as a row, newest first. Rows are built from the whole
 /// timeline and only then filtered, so a row keeps its change even when the
 /// reading it pairs with is filtered out.
-pub fn rows(timeline: &Timeline, now: &Zoned) -> Vec<Row> {
+pub fn rows(timeline: &Timeline) -> Vec<Row> {
     timeline
         .entries()
         .iter()
@@ -44,7 +42,6 @@ pub fn rows(timeline: &Timeline, now: &Zoned) -> Vec<Row> {
             period: e.period(),
             period_override: e.period_override,
             weight: e.weight,
-            when: when(&e.recorded_at, now),
             overnight: timeline.overnight(e.id),
             daily: timeline.daily(e.id),
         })
@@ -58,18 +55,52 @@ pub fn filter(rows: Vec<Row>, period: Option<Period>, window: &Window) -> Vec<Ro
         .collect()
 }
 
-/// Today's and yesterday's readings say so in place of the date — the rows
-/// looked at most, and the quickest way to see whether today is logged.
-/// Older ones keep the year.
-fn when(t: &Zoned, now: &Zoned) -> String {
-    let day = t.with_time_zone(now.time_zone().clone()).date();
-    if day == now.date() {
-        format!("Today {}", t.hm())
-    } else if now.date().yesterday().ok() == Some(day) {
-        format!("Yesterday {}", t.hm())
-    } else {
-        t.datetime_label()
+/// One line of the History tab.
+#[derive(Clone, Debug)]
+pub struct Day {
+    /// "Today", "Yesterday" or "Sun 2 Aug".
+    pub label: String,
+    /// Usually one of each, in the order they were taken.
+    pub mornings: Vec<Row>,
+    pub evenings: Vec<Row>,
+}
+
+impl Day {
+    pub fn columns(&self) -> [&[Row]; 2] {
+        [&self.mornings, &self.evenings]
     }
+}
+
+/// `rows`, newest first, a day to a line.
+pub fn days(rows: Vec<Row>, now: &Zoned) -> Vec<Day> {
+    let date = |t: &Zoned| t.with_time_zone(now.time_zone().clone()).date();
+    let mut days: Vec<(jiff::civil::Date, Day)> = Vec::new();
+    for row in rows {
+        let on = date(&row.recorded_at);
+        if days.last().is_none_or(|(last, _)| *last != on) {
+            let label = if on == now.date() {
+                "Today".into()
+            } else if now.date().yesterday().ok() == Some(on) {
+                "Yesterday".into()
+            } else {
+                row.recorded_at
+                    .with_time_zone(now.time_zone().clone())
+                    .day_label(now)
+            };
+            let day = Day {
+                label,
+                mornings: vec![],
+                evenings: vec![],
+            };
+            days.push((on, day));
+        }
+        let (_, day) = days.last_mut().expect("just pushed");
+        match row.period {
+            Period::Morning => day.mornings.insert(0, row),
+            Period::Evening => day.evenings.insert(0, row),
+        }
+    }
+    days.into_iter().map(|(_, day)| day).collect()
 }
 
 #[cfg(test)]
@@ -84,7 +115,7 @@ mod tests {
             entry(2, "2026-08-16 07:15", 82.04),
             entry(3, "2026-08-16 21:00", 82.7),
         ]);
-        let rows = rows(&t, &at("2026-09-01 12:00"));
+        let rows = rows(&t);
         assert_eq!(
             rows.iter().map(|r| r.id).collect::<Vec<_>>(),
             [3, 2, 1],
@@ -94,7 +125,6 @@ mod tests {
         assert_eq!(morning.period, Period::Morning);
         assert_eq!(morning.weight.to_string(), "82.0");
         assert_eq!(morning.weight.input(), "82.04");
-        assert_eq!(morning.when, "Aug 16, 2026 07:15");
         assert_eq!(
             morning.overnight.map(|g| g.delta().to_string()),
             Some("-1.1 kg".into())
@@ -104,19 +134,28 @@ mod tests {
     }
 
     #[test]
-    fn recent_rows_say_today_and_yesterday() {
+    fn a_line_is_a_day() {
         let t = Timeline::new(&[
-            entry(1, "2026-08-15 07:30", 83.1),
-            entry(2, "2026-09-19 23:50", 81.4),
-            entry(3, "2026-09-20 08:12", 81.0),
+            entry(1, "2025-08-15 07:30", 83.1),
+            entry(2, "2026-09-18 21:00", 82.0),
+            entry(3, "2026-09-19 07:10", 81.9),
+            entry(4, "2026-09-19 08:00", 81.8),
+            entry(5, "2026-09-19 23:50", 81.4),
+            entry(6, "2026-09-20 08:12", 81.0),
         ]);
-        let when: Vec<String> = rows(&t, &at("2026-09-20 21:30"))
+        let ids = |rows: &[Row]| rows.iter().map(|r| r.id).collect::<Vec<_>>();
+        let days: Vec<_> = days(rows(&t), &at("2026-09-20 21:30"))
             .into_iter()
-            .map(|r| r.when)
+            .map(|d| (d.label.clone(), ids(&d.mornings), ids(&d.evenings)))
             .collect();
         assert_eq!(
-            when,
-            ["Today 08:12", "Yesterday 23:50", "Aug 15, 2026 07:30"]
+            days,
+            [
+                ("Today".to_string(), vec![6], vec![]),
+                ("Yesterday".to_string(), vec![3, 4], vec![5]),
+                ("Fri 18 Sep".to_string(), vec![], vec![2]),
+                ("Fri 15 Aug 2025".to_string(), vec![1], vec![]),
+            ]
         );
     }
 
@@ -126,7 +165,7 @@ mod tests {
             entry(1, "2026-08-15 21:00", 83.1),
             entry(2, "2026-08-16 07:15", 82.0),
         ]);
-        let all = rows(&t, &at("2026-09-01 12:00"));
+        let all = rows(&t);
         let mornings = filter(all.clone(), Some(Period::Morning), &Window::default());
         assert_eq!(mornings.len(), 1);
         assert_eq!(mornings[0].overnight, Some(Grams(-1100)));

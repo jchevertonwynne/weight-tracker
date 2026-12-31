@@ -30,6 +30,18 @@ on a loopback address only. `make run-accounts` signs in properly, with
 `make run` going in the
 [accounts](https://github.com/jchevertonwynne/accounts) repo.
 
+## How it is meant to feel
+
+It is opened twice a day, on a phone, to do one thing. So:
+
+- **Logging is a number and a button,** at the top, for now. The time is filled
+  in as it is sent. A weight more than 5 kg from the last one of its kind is asked
+  about first, since a slip bends the chart.
+- **Then what it means:** the week in a sentence, and the chart, on the first
+  screen. The chart's settings are under it, and goals and markers fold away.
+- **History is a line to a day,** morning beside evening. Tapping a weight
+  changes it.
+
 ## Whose data is whose
 
 People sign in through accounts. Every weigh-in, goal and marker belongs to one

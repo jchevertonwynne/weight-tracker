@@ -1,10 +1,31 @@
-<section class="card" id="entries-list">
-	<h2>History</h2>
-	{% if rows.is_empty() %}
-		<p class="empty">No entries yet.</p>
+{#- A line to a day. What is small beside a weight is when it was and its change
+    since the one before: overnight for a morning, through the day for an
+    evening. #}
+<div id="entries-list">
+	{% if days.is_empty() %}
+	<p class="empty">Nothing here yet.</p>
 	{% else %}
-		<div class="entries">
-			{% for row in rows %}{% include "row.html" %}{% endfor %}
-		</div>
+	<table class="days">
+		<thead><tr><th scope="col">Day</th><th scope="col">Morning</th><th scope="col">Evening</th></tr></thead>
+		<tbody>
+			{% for day in days %}
+			<tr>
+				<th scope="row">{{ day.label }}</th>
+				{% for rows in day.columns() %}
+				<td>
+					{% for row in rows %}
+					{% if edit %}<button type="button" class="weight" hx-get="/entries/{{ row.id }}/edit" hx-target="#edit-body" title="Change">{% else %}<span class="weight">{% endif -%}
+					<span class="kg">{{ row.weight }}<span class="visually-hidden"> kg</span></span><span class="small">{{ row.recorded_at.hm() }}
+						{%- if let Some(change) = row.overnight %} {{ "{:+.1}"|format(change.kg()) }}{% endif -%}
+						{%- if let Some(change) = row.daily %} {{ "{:+.1}"|format(change.kg()) }}{% endif -%}
+					</span>
+					{%- if edit %}</button>{% else %}</span>{% endif %}
+					{% endfor %}
+				</td>
+				{% endfor %}
+			</tr>
+			{% endfor %}
+		</tbody>
+	</table>
 	{% endif %}
-</section>
+</div>
