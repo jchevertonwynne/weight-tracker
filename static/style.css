@@ -400,6 +400,8 @@ dialog h2 { margin-bottom: 0.875rem; }
 
 /* <account-sharing>, from homelab-rs. */
 account-sharing { display: block; }
+/* Nobody is asking for anything. */
+account-sharing:empty { display: none; }
 account-sharing[requests] { margin-bottom: 0.75rem; border-color: var(--primary); }
 .sharing-list { list-style: none; }
 .sharing-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.375rem 0.75rem; padding: 0.5rem 0; }
