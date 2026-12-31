@@ -44,33 +44,38 @@ window.addEventListener('popstate', () => activateTab(tabFromURL()));
 
 activateTab(tabFromURL());
 
+// The log dialog and the settings tab are only on your own page, not on one a
+// coach is looking at.
 const logDialog = document.getElementById('log-dialog');
-const recordedAtDate = document.getElementById('recorded-at-date');
-const recordedAtTime = document.getElementById('recorded-at-time');
-function pad(n) { return String(n).padStart(2, '0'); }
-document.getElementById('log-fab').addEventListener('click', () => {
-	const d = new Date();
-	recordedAtDate.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-	recordedAtTime.value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-	logDialog.showModal();
-});
-document.getElementById('log-cancel').addEventListener('click', () => logDialog.close());
+if (logDialog) initLogDialog();
+function initLogDialog() {
+	const recordedAtDate = document.getElementById('recorded-at-date');
+	const recordedAtTime = document.getElementById('recorded-at-time');
+	function pad(n) { return String(n).padStart(2, '0'); }
+	document.getElementById('log-fab').addEventListener('click', () => {
+		const d = new Date();
+		recordedAtDate.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+		recordedAtTime.value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+		logDialog.showModal();
+	});
+	document.getElementById('log-cancel').addEventListener('click', () => logDialog.close());
 
-// Click outside to dismiss. A backdrop click lands on the dialog element
-// itself, but so does a click on the card's own padding, hence the rect
-// check — and a keyboard-activated button reports (0, 0), which the target
-// check keeps from reading as a click on the backdrop.
-logDialog.addEventListener('click', (event) => {
-	if (event.target !== logDialog) return;
-	const box = logDialog.getBoundingClientRect();
-	const outside = event.clientX < box.left || event.clientX > box.right ||
-		event.clientY < box.top || event.clientY > box.bottom;
-	if (outside) logDialog.close();
-});
+	// Click outside to dismiss. A backdrop click lands on the dialog element
+	// itself, but so does a click on the card's own padding, hence the rect
+	// check — and a keyboard-activated button reports (0, 0), which the target
+	// check keeps from reading as a click on the backdrop.
+	logDialog.addEventListener('click', (event) => {
+		if (event.target !== logDialog) return;
+		const box = logDialog.getBoundingClientRect();
+		const outside = event.clientX < box.left || event.clientX > box.right ||
+			event.clientY < box.top || event.clientY > box.bottom;
+		if (outside) logDialog.close();
+	});
+}
 
 const confirmInput = document.getElementById('confirm-delete-input');
 const confirmBtn = document.getElementById('confirm-delete-btn');
-confirmInput.addEventListener('input', () => {
+confirmInput?.addEventListener('input', () => {
 	confirmBtn.disabled = confirmInput.value !== 'DELETE';
 });
 
@@ -442,3 +447,25 @@ function announceTimePassed() {
 document.addEventListener('visibilitychange', announceTimePassed);
 window.addEventListener('focus', announceTimePassed);
 setInterval(announceTimePassed, TIME_PASSED_INTERVAL_MS);
+
+// htmx swaps nothing in when a request fails, so without this a weigh-in
+// that was not saved looks like a button that does nothing.
+let askedToSignIn = false;
+document.body.addEventListener('htmx:responseError', (event) => {
+	const { xhr, requestConfig } = event.detail;
+	if (xhr.status === 401) {
+		if (askedToSignIn) return;
+		askedToSignIn = true;
+		if (confirm("You've been signed out, so that wasn't saved. Sign in again?")) {
+			const here = window.location.pathname + window.location.search;
+			window.location.href = '/auth/login?next=' + encodeURIComponent(here);
+		} else {
+			askedToSignIn = false;
+		}
+	} else if (requestConfig.verb !== 'get') {
+		alert("That didn't work: " + (xhr.responseText || 'something went wrong') + '.');
+	}
+});
+document.body.addEventListener('htmx:sendError', (event) => {
+	if (event.detail.requestConfig.verb !== 'get') alert("That wasn't saved: you seem to be offline.");
+});

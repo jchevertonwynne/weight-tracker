@@ -1,10 +1,10 @@
 # weight-tracker
 
-A tiny self-hosted weight tracker for morning/evening weigh-ins, built to run on a Raspberry Pi.
+A tiny self-hosted weight tracker for morning/evening weigh-ins, built to run on a Raspberry Pi. Anyone can open it; what is in it belongs to whoever is signed in.
 
 - Rust and axum, on [homelab-rs](https://github.com/jchevertonwynne/homelab-rs)
-  for its logs, traces, metrics, heap profile and Access allowlist, in the
-  shape the homelab dashboards read
+  for its logs, traces, metrics, heap profile and sign-in, in the shape the
+  homelab dashboards read
 - htmx for interactivity, no JS build step
 - Hand-rolled Material-inspired CSS
 - SQLite, bundled through rusqlite; askama templates and the static assets
@@ -24,9 +24,33 @@ overnight delta versus the most recent evening entry.
 make run
 ```
 
-Then open http://localhost:8080. `make run` passes `--dev-user`, which stands in
-for the Cloudflare Access identity a local server never gets; without it, or an
-`--allowed-emails` list, the app refuses to start (see Deployment).
+Then open http://localhost:8090. `make run` passes `--dev`, which treats every
+request as from one signed-in person, and is refused unless the server listens
+on a loopback address only. `make run-accounts` signs in properly, with
+`make run` going in the
+[accounts](https://github.com/jchevertonwynne/accounts) repo.
+
+## Whose data is whose
+
+People sign in through accounts. Every weigh-in, goal and marker belongs to one
+account, and someone can share all of theirs, from their account page, with a
+coach. The coach sees the same charts and history at `/u/{account}`, and can
+change nothing.
+
+- **The database cannot be asked for "the entries".** Every query is a method
+  on `Book` in `src/db.rs`, which is one account's data, so there is no way to
+  write one that forgets whose it is for.
+- **A handler says which it wants.** `View` (`src/web/auth.rs`) is whoever's
+  page this is, checked; `Mine` is only ever the caller's own. Everything that
+  changes something, and the CSV export and import, takes `Mine`.
+- **An account you may not see looks like one that does not exist.**
+- **Removing a coach** takes effect within a minute, which is how long the app
+  remembers what accounts told it.
+
+Times are read in one zone, `TZ`, for everyone.
+
+Rows from before there were accounts have no owner. Nobody can see them until
+the owner of the accounts service first signs in here, and is given them all.
 
 ## Deployment
 
@@ -49,40 +73,33 @@ and the split shifts by up to an hour, silently. Where a zone repeats an hour,
 as at 01:30 when the clocks go back, a weigh-in is read as the later of the
 two; `make check` runs the tests under four zones, as CI does.
 
-`weight.jchevertonwynne.uk` is served through a Cloudflare tunnel and sits
-behind Cloudflare Access with an email allowlist, enforced at Cloudflare's
-edge, per hostname. The app checks that allowlist a second time, against the
-`Cf-Access-Authenticated-User-Email` header Access adds and a copy of the list
-in `--allowed-emails`, fed by a ConfigMap the homelab repo generates from the
-policy file. That is not belt-and-braces: Access consults its policy only when
-it issues a session, so someone removed from the policy keeps a working session
-for up to a month, and this is what ends it — when the pod restarts onto the
-new list, a minute or two after the change. A request with no header at all is
-refused too, so that Access being removed or bypassed cannot read as "no
-identity required".
+`weight.jchevertonwynne.uk` is served through a Cloudflare tunnel. The app needs
+`PUBLIC_URL`, `ACCOUNTS_URL`, `ACCOUNTS_API_URL` and `ACCOUNTS_TOKEN_FILE`, and
+will not start without all four.
 
-Everything is behind that check except `/healthz`, `/metrics`, `/static/`,
-`/sw.js` and `/backup.db`, each named in `Server::router` in `src/web/mod.rs`
-with its reason.
-`/backup.db` is only half an exception: a caller with an Access identity is held
-to the allowlist like anywhere else, and one without needs the bearer token in
-`--backup-token-file`, which only the in-cluster backup job holds. Without that
-token, a request with no identity is refused there too.
-There is still no login, no accounts and no per-user data: everyone the
-allowlist admits sees and edits the same entries.
+It does not read the `Cf-Access-Authenticated-User-Email` header. On a hostname
+with no Cloudflare Access application that is whatever the visitor sent, and the
+NetworkPolicy does not help, since the visitor's request comes through
+cloudflared like any other.
 
-Locally there is no Access at all, so `make run` passes `--dev-user`, which
-stands in for the header and is admitted whether or not it is on the list.
+Everything is behind the sign-in except the front page, `/healthz`, `/metrics`,
+`/static/`, `/sw.js`, `/auth/` and `/backup.db`, each named in `Server::router`
+in `src/web/mod.rs` with its reason. `/backup.db` is everybody's data in one
+file, so no signed-in person can have it: it needs the bearer token in
+`--backup-token-file`, which only the in-cluster backup job holds.
+
+`--allowed-emails` is accepted and ignored, for as long as the Deployment still
+passes it.
 
 ## Backups
 
-Settings → **Download backup** (or `GET /backup.db`) returns a consistent
-snapshot of the whole database, taken with SQLite's `VACUUM INTO` — no need
-to stop the app, and unlike copying the file off disk it captures writes
-still sitting in the write-ahead log. The result is a single self-contained
-file with no companion `-wal`/`-shm`.
+`GET /backup.db`, with the backup job's token, returns a consistent snapshot of
+the whole database, taken with SQLite's `VACUUM INTO` — no need to stop the
+app, and unlike copying the file off disk it captures writes still sitting in
+the write-ahead log. The result is a single self-contained file with no
+companion `-wal`/`-shm`.
 
-The cluster already takes one every hour: a CronJob in the homelab repo
+The cluster takes one every hour: a CronJob in the homelab repo
 fetches it and commits it to the private `homelab-backups` repo, so
 `data/weight-tracker.db` there is at most an hour old and its git history goes
 back to any hour before that.
@@ -130,8 +147,9 @@ from before it, too.
 
 They still rewrite the live copy of the data. The hourly snapshot in
 `homelab-backups` is a backup already, but if a commit carries a migration,
-take a fresh one just before it lands: Settings → **Download backup**. That is
-the same `VACUUM INTO` snapshot, so it includes whatever is still in the WAL —
+take a fresh one just before it lands:
+`kubectl -n apps create job --from=cronjob/backup backup-now`. It takes the
+same `VACUUM INTO` snapshot, so it includes whatever is still in the WAL —
 which copying `weight-tracker.db` off the volume would not, even with the app
 stopped, since SQLite does not always checkpoint the log away on shutdown.
 

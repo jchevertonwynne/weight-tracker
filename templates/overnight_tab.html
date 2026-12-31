@@ -72,7 +72,7 @@
 	<section class="card">
 		<h2>Filter</h2>
 		<form id="overnight-filter" class="chart-controls"
-			hx-get="/overnight"
+			hx-get="{{ base }}/overnight"
 			hx-target="#overnight-content"
 			hx-swap="outerHTML"
 			hx-trigger="change, entries-changed from:body">

@@ -5,42 +5,68 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
-use homelab::access::{Allowlist, EMAIL_HEADER};
+use homelab::account::{Access, Caller, Person};
 use http_body_util::BodyExt as _;
 use tower::ServiceExt as _;
 
-use super::Server;
-use crate::db::Db;
+use super::{Server, Who, manifest};
+use crate::db::{Book, Db};
 
-const ALLOWED: &str = "allowed@example.com";
-const REMOVED: &str = "removed@example.com";
+/// Whose data nearly every test is about.
+const SAM: &str = "sam";
+/// Somebody Sam has made a coach.
+const COACH: &str = "coach";
+/// Signed in, and nothing to do with Sam.
+const STRANGER: &str = "stranger";
+const NOBODY: &str = "nobody";
 const BACKUP_TOKEN: &str = "test-backup-token";
+
+fn people() -> Who {
+    let person = |id: &str| Person {
+        id: id.into(),
+        name: id.to_uppercase(),
+    };
+    let caller = |id: &str, access: Vec<Access>| Caller {
+        account: person(id),
+        owner: id == "owner",
+        settings: Default::default(),
+        access,
+        expires_at: i64::MAX,
+    };
+    let coaching = Access {
+        account: person(SAM),
+        role: "coach".into(),
+        can: manifest().roles["coach"].can.clone(),
+    };
+    Who::Fixed(Arc::new(vec![
+        caller(SAM, vec![]),
+        caller(COACH, vec![coaching]),
+        caller(STRANGER, vec![]),
+        caller("owner", vec![]),
+    ]))
+}
 
 /// A server on a throwaway database, with the real clock.
 struct T {
     _dir: tempfile::TempDir,
-    db: Db,
+    /// Sam's.
+    db: Book,
     server: Server,
 }
 
-fn server_with(allowed: &str, dev_user: &str, token: &str) -> T {
+fn server_with(token: &str) -> T {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path().join("test.db")).unwrap();
-    let server = Server::new(
-        db.clone(),
-        Arc::new(jiff::Zoned::now),
-        Allowlist::new(allowed, dev_user),
-        token,
-    );
+    let server = Server::new(db.clone(), Arc::new(jiff::Zoned::now), people(), token);
     T {
         _dir: dir,
-        db,
+        db: db.book(SAM),
         server,
     }
 }
 
 fn server() -> T {
-    server_with(ALLOWED, "", BACKUP_TOKEN)
+    server_with(BACKUP_TOKEN)
 }
 
 struct Res {
@@ -66,24 +92,24 @@ impl T {
         }
     }
 
-    /// A GET as `email`, or with no Access header when it is empty.
-    async fn ask(&self, path: &str, email: &str) -> Res {
-        let mut req = Request::get(path);
-        if !email.is_empty() {
-            req = req.header(EMAIL_HEADER, email);
-        }
+    async fn ask(&self, path: &str, user: &str) -> Res {
+        let req = Request::get(path).header("x-test-user", user);
         self.send(req.body(Body::empty()).unwrap()).await
     }
 
-    /// A form request as the allowed address.
+    /// A form request from Sam.
     async fn form(&self, method: &str, path: &str, fields: &[(&str, &str)]) -> Res {
+        self.form_as(SAM, method, path, fields).await
+    }
+
+    async fn form_as(&self, user: &str, method: &str, path: &str, fields: &[(&str, &str)]) -> Res {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(fields)
             .finish();
         let req = Request::builder()
             .method(method)
             .uri(path)
-            .header(EMAIL_HEADER, ALLOWED)
+            .header("x-test-user", user)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(Body::from(body))
             .unwrap();
@@ -101,7 +127,7 @@ impl T {
              --{boundary}\r\nContent-Disposition: form-data; name=\"unit\"\r\n\r\n{unit}\r\n--{boundary}--\r\n"
         );
         let req = Request::post("/import")
-            .header(EMAIL_HEADER, ALLOWED)
+            .header("x-test-user", SAM)
             .header(
                 "Content-Type",
                 format!("multipart/form-data; boundary={boundary}"),
@@ -132,56 +158,250 @@ fn pairs<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
 
 // --- Who may call what --------------------------------------------------
 
-// The case the allowlist exists for: someone removed from the policy keeps a
-// valid header until their session expires.
+/// Everything that only looks, relative to whose it is.
+const VIEWS: [&str; 6] = [
+    "/",
+    "/chart",
+    "/summary",
+    "/overnight",
+    "/overnight/windows",
+    "/entries",
+];
+
 #[tokio::test]
-async fn removed_address_is_refused() {
+async fn a_coach_can_look_and_nobody_else_can() {
     let t = server();
-    for path in [
-        "/",
-        "/entries",
-        "/summary",
-        "/chart",
-        "/export.csv",
-        "/import",
-        "/overnight",
-    ] {
-        assert_eq!(
-            t.ask(path, REMOVED).await.status,
-            403,
-            "GET {path} as removed"
-        );
-        assert_ne!(
-            t.ask(path, ALLOWED).await.status,
-            403,
-            "GET {path} as allowed"
-        );
+    t.create(&pairs(&entry_form("82.4"))).await;
+    for view in VIEWS {
+        // The page itself is at /u/sam, with no slash on the end.
+        let path = format!("/u/sam{}", view.trim_end_matches('/'));
+        for (user, status) in [
+            (COACH, 200),
+            (SAM, 200),
+            (STRANGER, 404),
+            ("owner", 404),
+            (NOBODY, 401),
+            ("accounts-is-down", 503),
+        ] {
+            assert_eq!(t.ask(&path, user).await.status, status, "{path} as {user}");
+        }
+        // What is said of somebody else's account is what is said of none.
+        let none = format!("/u/no-such{}", view.trim_end_matches('/'));
+        let (theirs, none) = (t.ask(&path, STRANGER).await, t.ask(&none, STRANGER).await);
+        assert_eq!((theirs.status, theirs.body), (none.status, none.body));
     }
+    assert!(t.ask("/u/sam", COACH).await.text().contains("82.4 kg"));
+}
+
+// By any route there is, with ids that are real.
+#[tokio::test]
+async fn nobody_can_change_somebody_elses_data() {
+    let t = server();
+    t.create(&pairs(&entry_form("82.4"))).await;
+    let goal = [("weight_kg", "78"), ("effective_from", "2026-08-01")];
+    let marker = [("date", "2026-08-10"), ("note", "started")];
+    t.form("POST", "/goals", &goal).await;
+    t.form("POST", "/markers", &marker).await;
+    let entry = entry_form("60");
+    let entry = pairs(&entry);
+    let entry_id = t.db.entries().await.unwrap()[0].id;
+    let goal_id = t.db.goals().await.unwrap()[0].id;
+    let marker_id = t.db.markers().await.unwrap()[0].id;
+
+    for user in [COACH, STRANGER, "owner", NOBODY] {
+        for (path, fields) in [
+            (format!("/entries/{entry_id}"), &entry[..]),
+            (format!("/goals/{goal_id}"), &goal[..]),
+            (format!("/markers/{marker_id}"), &marker[..]),
+        ] {
+            let want = if user == NOBODY { 401 } else { 404 };
+            for method in ["PUT", "DELETE"] {
+                let res = t.form_as(user, method, &path, fields).await;
+                assert_eq!(res.status, want, "{method} {path} as {user}");
+            }
+            for path in [path.clone(), format!("{path}/edit")] {
+                assert_eq!(t.ask(&path, user).await.status, want, "{path} as {user}");
+            }
+            // And there is no such thing under a coach's view.
+            for method in ["POST", "PUT", "DELETE"] {
+                let under = format!("/u/sam{path}");
+                let res = t.form_as(user, method, &under, fields).await;
+                assert!(res.status.is_client_error(), "{method} {under} as {user}");
+            }
+        }
+        for path in [
+            "/u/sam/entries",
+            "/u/sam/goals",
+            "/u/sam/settings/delete-all",
+        ] {
+            let res = t.form_as(user, "POST", path, &entry).await;
+            assert!(res.status.is_client_error(), "POST {path} as {user}");
+        }
+        // Deleting everything is only ever their own.
+        t.form_as(user, "POST", "/settings/delete-all", &[]).await;
+    }
+    assert_eq!(t.db.entries().await.unwrap()[0].weight.0, 82400);
+    assert_eq!(t.db.goals().await.unwrap().len(), 1);
+    assert_eq!(t.db.markers().await.unwrap()[0].note, "started");
+}
+
+#[tokio::test]
+async fn everyone_has_their_own() {
+    let t = server();
+    t.create(&pairs(&entry_form("82.4"))).await;
+    let res = t
+        .form_as(COACH, "POST", "/entries", &pairs(&entry_form("95.1")))
+        .await;
+    assert!(res.text().contains("95.1") && !res.text().contains("82.4"));
+    for path in ["/", "/entries", "/export.csv"] {
+        let (sam, coach) = (
+            t.ask(path, SAM).await.text(),
+            t.ask(path, COACH).await.text(),
+        );
+        assert!(sam.contains("82.4") && !sam.contains("95.1"), "{path}");
+        assert!(coach.contains("95.1") && !coach.contains("82.4"), "{path}");
+    }
+    // Export and import are not among what a coach is shown.
+    for path in ["/u/sam/export.csv", "/u/sam/import", "/u/sam/backup.db"] {
+        assert_eq!(t.ask(path, COACH).await.status, 404, "{path}");
+    }
+}
+
+// A coach's page offers no way to change anything, and every address on it
+// is for the person it shows.
+#[tokio::test]
+async fn a_coachs_page_is_read_only() {
+    let t = server();
+    t.create(&pairs(&entry_form("82.4"))).await;
+    t.form(
+        "POST",
+        "/goals",
+        &[("weight_kg", "78"), ("effective_from", "2026-08-01")],
+    )
+    .await;
+    t.form(
+        "POST",
+        "/markers",
+        &[("date", "2026-08-10"), ("note", "started")],
+    )
+    .await;
+    let own = t.ask("/", SAM).await.text();
+    let page = t.ask("/u/sam", COACH).await.text();
+    let list = t.ask("/u/sam/entries", COACH).await.text();
+    for change in [
+        "hx-post",
+        "hx-delete",
+        "/edit\"",
+        "method=\"post\"",
+        "log-fab",
+    ] {
+        assert!(
+            own.contains(change),
+            "{change} is not what the page has now"
+        );
+        assert!(!page.contains(change), "{change}");
+        assert!(!list.contains(change), "{change}");
+    }
+    assert!(page.contains("SAM's weigh-ins") || page.contains("SAM&#39;s weigh-ins"));
+    assert!(page.contains(r#"data-base="/u/sam""#));
+    assert!(own.contains(r#"data-base="""#));
+    for get in page.split("hx-get=\"").skip(1) {
+        assert!(get.starts_with("/u/sam/"), "{}", &get[..20]);
+    }
+    // The coach's own page links to it.
+    assert!(t.ask("/", COACH).await.text().contains(r#"href="/u/sam""#));
+    assert!(
+        !own.contains(r#"class="people""#),
+        "Sam has nobody else to see"
+    );
+}
+
+#[tokio::test]
+async fn signed_out_visitors_get_a_front_page_and_a_way_in() {
+    let t = server();
+    t.create(&pairs(&entry_form("82.4"))).await;
+    let front = t.ask("/", NOBODY).await;
+    assert_eq!(front.status, 200);
+    assert!(front.text().contains("/auth/login") && !front.text().contains("82.4"));
+
+    let open = |path: &str, accept: &str, htmx: bool| {
+        let mut req = Request::get(path)
+            .header("x-test-user", NOBODY)
+            .header("Accept", accept);
+        if htmx {
+            req = req.header("HX-Request", "true");
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    // Following a coach's link comes back to it.
+    let res = t
+        .send(open("/u/sam?chart=90", "text/html,*/*", false))
+        .await;
+    assert_eq!(res.status, 303);
+    assert_eq!(
+        res.headers["location"],
+        "/auth/login?next=%2Fu%2Fsam%3Fchart%3D90"
+    );
+    // The page's own requests are not sent off to a sign-in page to swap in.
+    assert_eq!(
+        t.send(open("/entries", "text/html", true)).await.status,
+        401
+    );
+    assert_eq!(t.send(open("/chart", "*/*", false)).await.status, 401);
+}
+
+// The first page the accounts service's owner opens has what was here before.
+#[tokio::test]
+async fn the_owner_finds_the_data_from_before_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let db = Db::open(&path).unwrap();
+    db.book("x")
+        .add_entry(
+            crate::db::EntryFields {
+                recorded_at: jiff::Zoned::now(),
+                weight: crate::model::Grams(82400),
+                period_override: None,
+            },
+            &jiff::Zoned::now(),
+        )
+        .await
+        .unwrap();
+    drop(db);
+    r2d2_sqlite::rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE entries SET owner = NULL", [])
+        .unwrap();
+    let db = Db::open(&path).unwrap();
+    let server = Server::new(db.clone(), Arc::new(jiff::Zoned::now), people(), "");
+    let t = T {
+        _dir: dir,
+        db: db.book(SAM),
+        server,
+    };
+    assert!(!t.ask("/", SAM).await.text().contains("82.4 kg"));
+    assert!(t.ask("/", "owner").await.text().contains("82.4 kg"));
+    assert!(!t.ask("/", SAM).await.text().contains("82.4 kg"));
+}
+
+// With no Access in front, its header is only what a visitor says.
+#[tokio::test]
+async fn the_access_header_means_nothing() {
+    let t = server();
+    let req = Request::get("/entries")
+        .header("x-test-user", NOBODY)
+        .header(homelab::access::EMAIL_HEADER, "sam@example.com")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(t.send(req).await.status, 401);
 }
 
 // A route added later is behind the fallback, and so authenticated.
 #[tokio::test]
 async fn unknown_path_is_still_authenticated() {
     let t = server();
-    assert_eq!(t.ask("/whatever-comes-next", REMOVED).await.status, 403);
-    assert_eq!(t.ask("/whatever-comes-next", ALLOWED).await.status, 404);
-}
-
-// If Access were bypassed the header would simply stop arriving.
-#[tokio::test]
-async fn no_header_is_refused() {
-    let res = server().ask("/", "").await;
-    assert_eq!(res.status, 403);
-    assert_eq!(res.text(), "not authenticated");
-}
-
-#[tokio::test]
-async fn dev_user_stands_in_for_the_header() {
-    let _serial = BACKUPS.lock().await;
-    let t = server_with(ALLOWED, "dev@local", "");
-    for path in ["/", "/backup.db"] {
-        assert_ne!(t.ask(path, "").await.status, 403, "GET {path}");
-    }
+    assert_eq!(t.ask("/whatever-comes-next", NOBODY).await.status, 401);
+    assert_eq!(t.ask("/whatever-comes-next", SAM).await.status, 404);
 }
 
 // The kubelet, Alloy and the browser's asset requests have no session.
@@ -189,79 +409,54 @@ async fn dev_user_stands_in_for_the_header() {
 async fn unauthenticated_routes_stay_open() {
     let t = server();
     for path in ["/healthz", "/metrics", "/sw.js", "/static/style.css"] {
-        assert_eq!(t.ask(path, "").await.status, 200, "GET {path}");
+        assert_eq!(t.ask(path, NOBODY).await.status, 200, "GET {path}");
     }
     // And a missing asset is a plain 404, not a refusal.
-    assert_eq!(t.ask("/static/nope.js", "").await.status, 404);
+    assert_eq!(t.ask("/static/nope.js", NOBODY).await.status, 404);
 }
 
-async fn ask_with_bearer(t: &T, token: &str, email: &str) -> Res {
-    let mut req = Request::get("/backup.db").header("Authorization", format!("Bearer {token}"));
-    if !email.is_empty() {
-        req = req.header(EMAIL_HEADER, email);
-    }
+async fn backup(t: &T, token: &str, user: &str) -> Res {
+    let req = Request::get("/backup.db")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("x-test-user", user);
     t.send(req.body(Body::empty()).unwrap()).await
 }
 
-// /backup.db: the CronJob with its token, the settings page with a session.
+// It is everybody's data, so being signed in counts for nothing.
 #[tokio::test]
-async fn backup_serves_the_cron_job_and_allowed_addresses_only() {
+async fn backup_is_only_for_the_job_with_the_token() {
     let _serial = BACKUPS.lock().await;
     let t = server();
-    assert_eq!(ask_with_bearer(&t, BACKUP_TOKEN, "").await.status, 200);
-    assert_eq!(t.ask("/backup.db", ALLOWED).await.status, 200);
-    assert_eq!(t.ask("/backup.db", REMOVED).await.status, 403);
-    assert_eq!(
-        t.ask("/backup.db", ALLOWED).await.headers["cache-control"],
-        "no-store"
-    );
-}
-
-// With Access gone, a header-less request must not read as the backup job.
-#[tokio::test]
-async fn backup_refuses_a_headerless_request_without_the_token() {
-    let t = server();
-    assert_eq!(t.ask("/backup.db", "").await.status, 403);
-    assert_eq!(ask_with_bearer(&t, "wrong", "").await.status, 403);
-    // The identity, when there is one, is what is judged.
-    assert_eq!(ask_with_bearer(&t, BACKUP_TOKEN, REMOVED).await.status, 403);
-}
-
-#[tokio::test]
-async fn backup_with_no_token_configured_admits_no_headerless_caller() {
-    let t = server_with(ALLOWED, "", "");
-    for token in ["", BACKUP_TOKEN] {
-        assert_eq!(
-            ask_with_bearer(&t, token, "").await.status,
-            403,
-            "{token:?}"
-        );
+    let res = backup(&t, BACKUP_TOKEN, NOBODY).await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.headers["cache-control"], "no-store");
+    for user in [SAM, COACH, "owner", NOBODY] {
+        assert_eq!(t.ask("/backup.db", user).await.status, 403, "{user}");
+        assert_eq!(backup(&t, "wrong", user).await.status, 403, "{user}");
     }
-}
-
-// Unconfigured admits anyone Access admits — but the header has to be there.
-#[tokio::test]
-async fn empty_allowlist_admits_any_access_caller() {
-    let t = server_with("", "", BACKUP_TOKEN);
-    assert_ne!(t.ask("/", REMOVED).await.status, 403);
-    assert_eq!(t.ask("/", "").await.status, 403);
+    // With none configured, an empty token does not match it.
+    let t = server_with("");
+    for token in ["", BACKUP_TOKEN] {
+        assert_eq!(backup(&t, token, SAM).await.status, 403, "{token:?}");
+    }
 }
 
 // Refusals included, nothing authenticated reaches Cloudflare's cache.
 #[tokio::test]
 async fn authenticated_responses_are_not_cached() {
     let t = server();
-    for email in [ALLOWED, REMOVED] {
+    for (path, user) in [("/", SAM), ("/", NOBODY), ("/entries", NOBODY)] {
+        let res = t.ask(path, user).await;
+        assert_eq!(res.headers["cache-control"], "no-store", "{path} as {user}");
         assert_eq!(
-            t.ask("/", email).await.headers["cache-control"],
-            "no-store",
-            "{email}"
+            res.headers["content-security-policy"],
+            "frame-ancestors 'none'"
         );
     }
 }
 
 // The attack refuse_cross_origin exists for: a form on another site posting
-// to /settings/delete-all with the browser's Access cookie.
+// to /settings/delete-all with the browser's session cookie.
 #[tokio::test]
 async fn cross_site_delete_all_is_refused() {
     let t = server();
@@ -273,7 +468,7 @@ async fn cross_site_delete_all_is_refused() {
         ("Origin", "https://evil.example"),
     ] {
         let req = Request::post("/settings/delete-all")
-            .header(EMAIL_HEADER, ALLOWED)
+            .header("x-test-user", SAM)
             .header(h, v)
             .body(Body::empty())
             .unwrap();
@@ -283,7 +478,7 @@ async fn cross_site_delete_all_is_refused() {
 
     // The app's own button is a same-origin form, and still works.
     let req = Request::post("/settings/delete-all")
-        .header(EMAIL_HEADER, ALLOWED)
+        .header("x-test-user", SAM)
         .header("Sec-Fetch-Site", "same-origin")
         .body(Body::empty())
         .unwrap();
@@ -323,7 +518,7 @@ async fn entries_list_only_triggers_entries_changed_on_writes() {
     let t = server();
     let res = t.create(&pairs(&entry_form("82.4"))).await;
     assert_eq!(res.headers["hx-trigger"], "entries-changed");
-    let res = t.ask("/entries", ALLOWED).await;
+    let res = t.ask("/entries", SAM).await;
     assert_eq!(res.status, 200);
     assert!(!res.headers.contains_key("hx-trigger"));
 }
@@ -476,12 +671,12 @@ async fn edit_and_cancel_render_the_row() {
     let t = server();
     t.create(&pairs(&entry_form("82.4"))).await;
     let id = t.db.entries().await.unwrap()[0].id;
-    let edit = t.ask(&format!("/entries/{id}/edit"), ALLOWED).await.text();
+    let edit = t.ask(&format!("/entries/{id}/edit"), SAM).await.text();
     assert!(edit.contains(r#"value="82.4""#) && edit.contains("entry-row-editing"));
-    let row = t.ask(&format!("/entries/{id}"), ALLOWED).await.text();
+    let row = t.ask(&format!("/entries/{id}"), SAM).await.text();
     assert!(row.contains(&format!(r#"id="entry-{id}""#)) && !row.contains("entry-row-editing"));
-    assert_eq!(t.ask("/entries/999/edit", ALLOWED).await.status, 404);
-    assert_eq!(t.ask("/entries/999", ALLOWED).await.status, 404);
+    assert_eq!(t.ask("/entries/999/edit", SAM).await.status, 404);
+    assert_eq!(t.ask("/entries/999", SAM).await.status, 404);
 }
 
 #[tokio::test]
@@ -566,7 +761,7 @@ async fn export_round_trips_through_import() {
         f[2].1 = time.into();
         assert_eq!(t.create(&pairs(&f)).await.status, 200);
     }
-    let res = t.ask("/export.csv", ALLOWED).await;
+    let res = t.ask("/export.csv", SAM).await;
     assert_eq!(res.status, 200);
     assert!(
         res.headers["content-type"]
@@ -605,7 +800,7 @@ async fn export_round_trips_through_import() {
 async fn index_renders_a_whole_page() {
     let t = server();
     assert_eq!(t.create(&pairs(&entry_form("82.4"))).await.status, 200);
-    let res = t.ask("/", ALLOWED).await;
+    let res = t.ask("/", SAM).await;
     assert_eq!(res.status, 200);
     assert_eq!(res.headers["content-type"], "text/html; charset=utf-8");
     let body = res.text();
@@ -624,7 +819,7 @@ async fn index_reads_each_pickers_range_from_the_url() {
     let body = t
         .ask(
             "/?history=7&overnight=custom&overnight_from=now-5d&overnight_until=now",
-            ALLOWED,
+            SAM,
         )
         .await
         .text();
@@ -637,16 +832,16 @@ async fn index_reads_each_pickers_range_from_the_url() {
 async fn chart_and_overnight_windows_return_json() {
     let t = server();
     t.create(&pairs(&entry_form("82.4"))).await;
-    let res = t.ask("/chart?range=all&series=all", ALLOWED).await;
+    let res = t.ask("/chart?range=all&series=all", SAM).await;
     assert_eq!(res.status, 200);
     assert_eq!(res.headers["content-type"], "application/json");
     assert!(res.text().contains(r#""hasData":true"#));
-    let res = t.ask("/overnight/windows", ALLOWED).await;
+    let res = t.ask("/overnight/windows", SAM).await;
     assert_eq!(res.headers["content-type"], "application/json");
     assert!(res.text().contains(r#""hasData":false"#));
-    let res = t.ask("/overnight?range=all", ALLOWED).await;
+    let res = t.ask("/overnight?range=all", SAM).await;
     assert!(res.text().contains(r#"id="overnight-content""#));
-    let res = t.ask("/summary", ALLOWED).await;
+    let res = t.ask("/summary", SAM).await;
     assert!(res.text().contains("today-status"));
 }
 
@@ -687,7 +882,7 @@ async fn backup_serves_a_restorable_database() {
     )
     .await;
 
-    let res = t.ask("/backup.db", ALLOWED).await;
+    let res = backup(&t, BACKUP_TOKEN, NOBODY).await;
     assert_eq!(res.status, 200, "{}", res.text());
     assert_eq!(res.headers["content-type"], "application/vnd.sqlite3");
     let cd = res.headers["content-disposition"].to_str().unwrap();
@@ -702,7 +897,7 @@ async fn backup_serves_a_restorable_database() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("restored.db");
     std::fs::write(&path, &res.body).unwrap();
-    let restored = Db::open(&path).unwrap();
+    let restored = Db::open(&path).unwrap().book(SAM);
     let entries = restored.entries().await.unwrap();
     assert_eq!((entries.len(), entries[0].weight.0), (1, 82400));
     assert_eq!(restored.markers().await.unwrap()[0].note, "started cutting");
@@ -729,7 +924,7 @@ async fn backup_on_an_empty_database_and_leaves_nothing_behind() {
             .count()
     };
     let before = staging();
-    let res = server().ask("/backup.db", ALLOWED).await;
+    let res = backup(&server(), BACKUP_TOKEN, NOBODY).await;
     assert_eq!(res.status, 200);
     assert!(res.body.starts_with(b"SQLite format 3\0"));
     assert_eq!(staging(), before, "left a staging directory behind");
@@ -739,7 +934,7 @@ async fn backup_on_an_empty_database_and_leaves_nothing_behind() {
 // installed browser the new caching strategy.
 #[tokio::test]
 async fn service_worker() {
-    let res = server().ask("/sw.js", "").await;
+    let res = server().ask("/sw.js", NOBODY).await;
     assert_eq!(res.status, 200);
     assert!(
         res.headers["content-type"]
@@ -754,7 +949,7 @@ async fn service_worker() {
 
 #[tokio::test]
 async fn healthz() {
-    let res = server().ask("/healthz", "").await;
+    let res = server().ask("/healthz", NOBODY).await;
     assert_eq!((res.status.as_u16(), res.text().as_str()), (200, "ok"));
 }
 
@@ -763,7 +958,7 @@ async fn healthz() {
 #[tokio::test]
 async fn static_assets_are_revalidatable() {
     let t = server();
-    let res = t.ask("/static/chart-app.js", "").await;
+    let res = t.ask("/static/chart-app.js", NOBODY).await;
     assert_eq!(res.status, 200);
     let etag = res.headers["etag"].to_str().unwrap().to_string();
     assert_eq!(res.headers["cache-control"], "no-cache");
@@ -790,7 +985,7 @@ async fn static_assets_are_revalidatable() {
         "/static/style.css",
         "/static/sw.js",
     ] {
-        let tag = t.ask(path, "").await.headers["etag"]
+        let tag = t.ask(path, NOBODY).await.headers["etag"]
             .to_str()
             .unwrap()
             .to_string();
@@ -803,10 +998,10 @@ async fn static_assets_are_revalidatable() {
 #[tokio::test]
 async fn metrics_label_each_route() {
     let t = server();
-    t.ask("/", ALLOWED).await;
-    t.ask("/entries/999/edit", ALLOWED).await;
-    t.ask("/nope", ALLOWED).await;
-    let body = t.ask("/metrics", "").await.text();
+    t.ask("/", SAM).await;
+    t.ask("/entries/999/edit", SAM).await;
+    t.ask("/nope", SAM).await;
+    let body = t.ask("/metrics", NOBODY).await.text();
     for series in [
         r#"http_request_duration_seconds_count{method="GET",route="GET /",status="200"}"#,
         r#"http_request_duration_seconds_count{method="GET",route="GET /entries/{id}/edit",status="404"}"#,

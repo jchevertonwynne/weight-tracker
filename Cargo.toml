@@ -5,9 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# Logging, traces, metrics, serving, the Access allowlist and the heap
-# profile, named as the homelab dashboards read them.
-homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", tag = "v0.5.0" }
+# Logging, traces, metrics, serving, signing in and the heap profile, named as the homelab dashboards read them.
+homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", rev = "871c194f91f433f87c7a210e35a1034a8da3ad8d", features = ["account"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "matched-path", "multipart", "query", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync"] }
 # The pool, and through it rusqlite, bundled: the SQLite is the one this build
@@ -35,7 +34,8 @@ tempfile = "3"
 tracing = "0.1"
 anyhow = "1"
 thiserror = "2"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
+url = { version = "2", features = ["serde"] }
 
 [build-dependencies]
 memory-serve = { version = "2", features = ["force-embed"] }

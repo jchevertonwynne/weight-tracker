@@ -1,6 +1,7 @@
 //! A tiny self-hosted weight tracker for morning and evening weigh-ins, run
 //! on the k3s cluster described in jchevertonwynne/homelab and served at
-//! weight.jchevertonwynne.uk behind Cloudflare Access.
+//! weight.jchevertonwynne.uk. Anyone can open it; what is in it belongs to
+//! whoever is signed in.
 
 mod chart;
 mod clock;
@@ -22,10 +23,13 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use clap::Parser;
+use homelab::account::{Accounts, Caller, Config, Person};
+use url::Url;
+use web::Who;
 
-/// A self-hosted weight tracker, behind Cloudflare Access.
+/// A self-hosted weight tracker.
 #[derive(Parser)]
 struct Args {
     /// Address to listen on.
@@ -40,17 +44,33 @@ struct Args {
     /// Address for the pprof endpoints. Never expose it outside the cluster.
     #[arg(long, default_value = "0.0.0.0:6060")]
     pprof_addr: SocketAddr,
-    /// Email to assume when no Access header is present; local development
-    /// only.
-    #[arg(long, default_value = "")]
-    dev_user: String,
-    /// Comma-separated addresses this hostname's Cloudflare Access policy
-    /// admits; anyone else is refused even with a live Access session.
-    #[arg(long, default_value = "")]
-    allowed_emails: String,
+    // The four settings for accounts are read from the environment too, and
+    // are set that way in the cluster, so that the homelab repo can set them
+    // before the image that knows them is running: an unknown flag stops the
+    // pod, an unknown variable does not.
+    /// Where this app is reached, https://weight.example.com.
+    #[arg(long, env = "PUBLIC_URL")]
+    public_url: Option<Url>,
+    /// The accounts service's public site.
+    #[arg(long, env = "ACCOUNTS_URL")]
+    accounts_url: Option<Url>,
+    /// Its internal API.
+    #[arg(long, env = "ACCOUNTS_API_URL")]
+    accounts_api_url: Option<Url>,
+    /// File holding this app's token for that API.
+    #[arg(long, env = "ACCOUNTS_TOKEN_FILE")]
+    accounts_token_file: Option<PathBuf>,
+    /// Treat every request as from one signed-in person. Local development
+    /// only: refused unless --addr is a loopback address.
+    #[arg(long)]
+    dev: bool,
+    /// Ignored. The Deployment passed the Cloudflare Access allowlist this
+    /// way, and must be able to until this build has replaced the one that
+    /// needs it.
+    #[arg(long, hide = true)]
+    allowed_emails: Option<String>,
     /// File holding the bearer token the in-cluster backup job presents for
-    /// /backup.db; without it, /backup.db needs an Access identity like
-    /// every other route.
+    /// /backup.db; without it, /backup.db refuses everyone.
     #[arg(long)]
     backup_token_file: Option<PathBuf>,
 }
@@ -60,46 +80,27 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let tracing = homelab::init("weight-tracker", &args.otel_endpoint).context("init tracing")?;
 
-    let allow = homelab::access::Allowlist::new(&args.allowed_emails, &args.dev_user);
-    if !args.dev_user.is_empty() {
-        // The address is deliberately not logged: it is the identity every
-        // header-less request is about to be treated as, and these lines go
-        // to Loki, where an email is a worse thing to have than a line
-        // telling you to go and read the flags.
-        tracing::warn!(
-            "--dev-user is set; every request without an Access header is treated as that user"
-        );
-    }
-    // Fatal, like a database that will not open. The allowlist is this app's
-    // entire authorisation model, so an empty one admits everyone Access
-    // admits — including a session issued before someone was taken off the
-    // policy, which is the case it exists for. In production that state means
-    // the ConfigMap never reached the flag, and a pod that crashloops says so
-    // where a pod serving everybody does not.
-    allow.check().map_err(|e| {
-        anyhow!("access config: {e} (pass --allowed-emails, or --dev-user for a local run)")
-    })?;
+    let who = who(&args).await?;
 
     let backup_token = read_backup_token(args.backup_token_file.as_deref())
         .await
         .context("backup token")?;
     if backup_token.is_empty() {
-        // Not fatal: the failure is contained. /backup.db then refuses every
-        // caller without an Access identity, so the hourly backup fails and
-        // says so (KubeJobFailed, then BackupStale), and nothing is exposed.
+        // Not fatal: the failure is contained. /backup.db then refuses
+        // everyone, so the hourly backup fails and says so (KubeJobFailed, then BackupStale), and nothing is exposed.
         tracing::warn!("no --backup-token-file; /backup.db will refuse the backup job");
     }
 
     homelab::profiling::spawn(args.pprof_addr);
 
-    let served = serve(&args, allow, &backup_token).await;
+    let served = serve(&args, who, &backup_token).await;
     // After the server has drained, so the last batch of spans — a rollout's
     // final requests — reaches Alloy.
     tracing.shutdown().await;
     served
 }
 
-async fn serve(args: &Args, allow: homelab::access::Allowlist, backup_token: &str) -> Result<()> {
+async fn serve(args: &Args, who: Who, backup_token: &str) -> Result<()> {
     let path = args.db.clone();
     let db = tokio::task::spawn_blocking(move || db::Db::open(path))
         .await
@@ -113,7 +114,7 @@ async fn serve(args: &Args, allow: homelab::access::Allowlist, backup_token: &st
         tracing::warn!(journal_mode, "journal mode is not WAL");
     }
 
-    let server = web::Server::new(db, Arc::new(jiff::Zoned::now), allow, backup_token);
+    let server = web::Server::new(db, Arc::new(jiff::Zoned::now), who, backup_token);
     homelab::serve::run_with(
         args.addr,
         server.router(),
@@ -127,6 +128,56 @@ async fn serve(args: &Args, allow: homelab::access::Allowlist, backup_token: &st
     )
     .await
     .context("serve")
+}
+
+/// Incomplete settings are fatal: without accounts nobody could reach what
+/// they have saved, and a pod that will not start says so.
+async fn who(args: &Args) -> Result<Who> {
+    if args.dev {
+        ensure!(
+            args.addr.ip().is_loopback(),
+            "--dev signs everyone in: it needs a loopback --addr"
+        );
+        tracing::warn!("--dev is set; every request is from the same signed-in person");
+        return Ok(Who::Fixed(Arc::new(vec![Caller {
+            account: Person {
+                id: "dev".into(),
+                name: "Developer".into(),
+            },
+            // So a copy of the real database shows what is in it.
+            owner: true,
+            settings: Default::default(),
+            access: vec![],
+            expires_at: i64::MAX,
+        }])));
+    }
+    let (Some(app_url), Some(accounts_url), Some(api_url), Some(token_file)) = (
+        args.public_url.clone(),
+        args.accounts_url.clone(),
+        args.accounts_api_url.clone(),
+        &args.accounts_token_file,
+    ) else {
+        bail!(
+            "set PUBLIC_URL, ACCOUNTS_URL, ACCOUNTS_API_URL and ACCOUNTS_TOKEN_FILE, \
+             or pass --dev for a local run"
+        );
+    };
+    let token = tokio::fs::read_to_string(token_file)
+        .await
+        .with_context(|| format!("open {}", token_file.display()))?;
+    let accounts = Accounts::new(Config {
+        app: "weight-tracker".into(),
+        app_url,
+        accounts_url: accounts_url.clone(),
+        api_url,
+        token: token.trim().into(),
+    })
+    .context("accounts")?;
+    accounts.declare(web::manifest());
+    Ok(Who::Accounts {
+        accounts,
+        site: accounts_url.as_str().into(),
+    })
 }
 
 /// The backup job's token from `path`, or "" with no path. A path given but

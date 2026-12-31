@@ -16,10 +16,10 @@ use axum::http::header;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use homelab::access::Allowlist;
 use jiff::Zoned;
 
 use crate::db::Db;
+pub use auth::{Who, manifest};
 use error::Error;
 
 /// The clock, injected so tests can pin it; production passes
@@ -31,9 +31,7 @@ pub type Clock = Arc<dyn Fn() -> Zoned + Send + Sync>;
 pub struct Server {
     db: Db,
     now: Clock,
-    /// This hostname's Access allowlist: the whole of this app's
-    /// authorisation model, since it has no accounts and no per-user data.
-    allow: Arc<Allowlist>,
+    who: Who,
     /// What the in-cluster backup job presents for /backup.db. Empty means
     /// none is configured, and then nothing gets in that way at all.
     backup_token: Arc<str>,
@@ -45,11 +43,11 @@ pub struct Server {
 const MAX_IMPORT_BYTES: usize = 32 << 20;
 
 impl Server {
-    pub fn new(db: Db, now: Clock, allow: Allowlist, backup_token: &str) -> Self {
+    pub fn new(db: Db, now: Clock, who: Who, backup_token: &str) -> Self {
         Server {
             db,
             now,
-            allow: Arc::new(allow),
+            who,
             backup_token: Arc::from(backup_token),
         }
     }
@@ -66,15 +64,18 @@ impl Server {
     /// exceptions are named here, each for a reason:
     ///
     /// - /healthz is probed by the kubelet, which arrives as the node with no
-    ///   Access session, and a probe that depends on Access would restart the
-    ///   pod whenever Access broke rather than when the app did.
+    ///   session, and a probe that depended on accounts would restart this pod
+    ///   whenever accounts broke rather than when the app did.
     /// - /metrics is scraped by Alloy, straight at the pod IP, likewise.
     /// - /static/ and /sw.js are the same bytes for everyone and carry nothing
     ///   about anybody.
     /// - /backup.db is fetched hourly by the in-cluster backup CronJob, which
-    ///   has no session and presents a token instead — and by the Download
-    ///   backup link on the settings page, which has a session. See
-    ///   [`auth::allow_backup`].
+    ///   presents a token instead. See [`auth::only_the_backup_job`].
+    /// - /auth/ is how someone who is not signed in becomes so.
+    ///
+    /// Everything that only looks is in `views`, mounted twice: at the root
+    /// for the caller's own data, and under /u/{owner} for somebody else's.
+    /// Nothing that changes anything is in it.
     pub fn router(&self) -> Router {
         let statics = memory_serve::load!()
             .index_file(None)
@@ -84,26 +85,36 @@ impl Server {
             // here rather than falling through to the app router, which
             // would ask who is calling.
             .fallback(|| async { Error::NotFound });
-        let outer = Router::new()
+        let mut outer = Router::new()
             .route("/healthz", get(healthz))
             .route("/metrics", get(homelab::metrics::handler))
             .route("/sw.js", get(service_worker))
             .route(
                 "/backup.db",
-                get(handlers::backup).layer(from_fn_with_state(self.clone(), auth::allow_backup)),
+                get(handlers::backup)
+                    .layer(from_fn_with_state(self.clone(), auth::only_the_backup_job)),
             )
             .nest("/static", statics)
             .with_state(self.clone());
 
-        // refuse_cross_origin outermost: a cross-site request is refused
-        // before anyone asks who sent it.
-        let app = Router::new()
+        if let Who::Accounts { accounts, .. } = &self.who {
+            outer = outer.merge(accounts.routes());
+        }
+
+        let views = Router::new()
             .route("/", get(handlers::index))
             .route("/chart", get(handlers::chart))
             .route("/summary", get(handlers::summary))
             .route("/overnight", get(handlers::overnight))
             .route("/overnight/windows", get(handlers::overnight_timescales))
-            .route("/entries", get(handlers::entries).post(handlers::add_entry))
+            .route("/entries", get(handlers::entries));
+
+        // refuse_cross_origin outermost: a cross-site request is refused
+        // before anyone asks who sent it.
+        let app = Router::new()
+            .nest("/u/{owner}", views.clone())
+            .merge(views)
+            .route("/entries", post(handlers::add_entry))
             .route(
                 "/entries/{id}",
                 get(handlers::show_entry)

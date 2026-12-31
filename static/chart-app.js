@@ -696,7 +696,7 @@ function calendarTicks(axis) {
 
 	function refreshChart() {
 		const params = new URLSearchParams(new FormData(form));
-		fetch('/chart?' + params.toString())
+		fetch(document.body.dataset.base + '/chart?' + params.toString())
 			.then((res) => {
 				if (!res.ok) throw new Error('server returned ' + res.status);
 				return res.json();
@@ -1368,7 +1368,7 @@ function calendarTicks(axis) {
 		const canvas = document.getElementById('overnight-window-chart');
 		if (!canvas) return;
 		if (!force && chart && chart.canvas === canvas) return;
-		fetch('/overnight/windows')
+		fetch(document.body.dataset.base + '/overnight/windows')
 			.then((res) => {
 				if (!res.ok) throw new Error('server returned ' + res.status);
 				return res.json();

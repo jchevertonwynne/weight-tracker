@@ -1,18 +1,28 @@
 <div class="tab-panel" id="tab-settings" hidden>
 	<section class="card">
+		<h2>Account</h2>
+		<p>Signed in as {{ account.name }}.</p>
+		{% if let Some(site) = account.site %}
+		<div class="data-actions">
+			<a class="btn-text" href="{{ site }}">Account and sharing</a>
+			<form method="post" action="/auth/logout"><button class="btn-text">Sign out</button></form>
+		</div>
+		<p class="empty">Share your weigh-ins with a coach from your account
+		page. They can look at everything here and change nothing.</p>
+		{% endif %}
+	</section>
+	<section class="card">
 		<h2>Data</h2>
 		<div class="data-actions">
 			<a class="btn-text" href="/export.csv">Export CSV</a>
 			<a class="btn-text" href="/import">Import CSV</a>
-			<a class="btn-text" href="/backup.db" download>Download backup</a>
 		</div>
-		<p class="empty">The CSV holds weigh-ins only. The backup is the whole
-		database — goals, markers and period overrides included — and can be
-		copied straight back over the database file to restore.</p>
+		<p class="empty">The CSV holds weigh-ins only, not goals, markers or
+		period overrides.</p>
 	</section>
 	<section class="card">
 		<h2>Danger zone</h2>
-		<p class="empty">Permanently deletes all entries and goals. This cannot be undone.</p>
+		<p class="empty">Permanently deletes all your entries, goals and markers. This cannot be undone.</p>
 		<form method="post" action="/settings/delete-all" class="entry-form">
 			<label class="field">
 				<span>Type DELETE to confirm</span>

@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use super::Server;
+use super::auth::{Mine, View};
 use super::error::{Error, Id, Result, bad_request, found};
 use super::form::Fields;
 use super::pages::{self, html};
@@ -18,9 +19,14 @@ use crate::{chart, goals, history, overnight, summary};
 
 type S = State<Server>;
 
-pub async fn index(State(s): S, RawQuery(query): RawQuery) -> Result {
+/// What someone who is not signed in sees.
+pub async fn welcome() -> Result {
+    html(&pages::Welcome)
+}
+
+pub async fn index(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
     let (entries, goal_list, markers) =
-        tokio::try_join!(s.db.entries(), s.db.goals(), s.db.markers())?;
+        tokio::try_join!(v.book.entries(), v.book.goals(), v.book.markers())?;
     let now = s.now();
     let timeline = Timeline::new(&entries);
     // Each picker's range is in the URL as `<param>`, `<param>_from` and
@@ -47,6 +53,9 @@ pub async fn index(State(s): S, RawQuery(query): RawQuery) -> Result {
         &history_range.window(&now),
     );
     html(&pages::Index {
+        account: pages::Account::new(&s, &v),
+        edit: v.edit(),
+        base: v.base.clone(),
         now_date: now.ymd(),
         now_time: now.hm(),
         rows,
@@ -61,10 +70,10 @@ pub async fn index(State(s): S, RawQuery(query): RawQuery) -> Result {
     })
 }
 
-pub async fn chart(State(s): S, RawQuery(query): RawQuery) -> Result {
+pub async fn chart(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
     let q = Fields::from_query(query.as_deref());
     let (entries, goal_list, markers) =
-        tokio::try_join!(s.db.entries(), s.db.goals(), s.db.markers())?;
+        tokio::try_join!(v.book.entries(), v.book.goals(), v.book.markers())?;
     let range = Range::parse(or(q.get("range"), "30"), q.get("from"), q.get("until"));
     let data = chart::chart(
         &Timeline::new(&entries),
@@ -92,8 +101,8 @@ fn json(data: &impl Serialize) -> Result {
         .into_response())
 }
 
-pub async fn summary(State(s): S) -> Result {
-    let (entries, goal_list) = tokio::try_join!(s.db.entries(), s.db.goals())?;
+pub async fn summary(State(s): S, v: View) -> Result {
+    let (entries, goal_list) = tokio::try_join!(v.book.entries(), v.book.goals())?;
     html(&pages::SummaryCard {
         summary: summary::summary(&entries, &goal_list, &s.now()),
     })
@@ -101,11 +110,11 @@ pub async fn summary(State(s): S) -> Result {
 
 /// The Overnight tab's figures and table, for its range filter. The
 /// calculator above them compares fixed timescales and is left alone.
-pub async fn overnight(State(s): S, RawQuery(query): RawQuery) -> Result {
+pub async fn overnight(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
     let q = Fields::from_query(query.as_deref());
     let range = Range::parse(or(q.get("range"), "30"), q.get("from"), q.get("until"));
     let nights = overnight::nights(
-        &Timeline::new(&s.db.entries().await?),
+        &Timeline::new(&v.book.entries().await?),
         &range.window(&s.now()),
     );
     html(&pages::OvernightContent {
@@ -114,8 +123,8 @@ pub async fn overnight(State(s): S, RawQuery(query): RawQuery) -> Result {
     })
 }
 
-pub async fn overnight_timescales(State(s): S) -> Result {
-    let (entries, goal_list) = tokio::try_join!(s.db.entries(), s.db.goals())?;
+pub async fn overnight_timescales(State(s): S, v: View) -> Result {
+    let (entries, goal_list) = tokio::try_join!(v.book.entries(), v.book.goals())?;
     json(&overnight::timescales(
         &Timeline::new(&entries),
         &goal_list,
@@ -126,7 +135,7 @@ pub async fn overnight_timescales(State(s): S) -> Result {
 /// The history list, filtered as the request's period and range say — which
 /// is what the history filter sends, and what a change made with the list
 /// open includes, so the list comes back the way it was being viewed.
-async fn history(s: &Server, method: &Method, fields: &Fields) -> Result {
+async fn history(s: &Server, v: &View, method: &Method, fields: &Fields) -> Result {
     let now = s.now();
     let range = Range::parse(
         or(fields.get("range"), "all"),
@@ -134,8 +143,9 @@ async fn history(s: &Server, method: &Method, fields: &Fields) -> Result {
         fields.get("until"),
     );
     let period = fields.get("period").parse::<Period>().ok();
-    let rows = history::rows(&Timeline::new(&s.db.entries().await?), &now);
+    let rows = history::rows(&Timeline::new(&v.book.entries().await?), &now);
     let mut res = html(&pages::EntriesList {
+        edit: v.edit(),
         rows: history::filter(rows, period, &range.window(&now)),
     })?;
     // Only a change to the data redraws the summary and the charts; a plain
@@ -148,97 +158,114 @@ async fn history(s: &Server, method: &Method, fields: &Fields) -> Result {
     Ok(res)
 }
 
-pub async fn entries(State(s): S, method: Method, fields: Fields) -> Result {
-    history(&s, &method, &fields).await
+pub async fn entries(State(s): S, v: View, method: Method, fields: Fields) -> Result {
+    history(&s, &v, &method, &fields).await
 }
 
-pub async fn add_entry(State(s): S, method: Method, fields: Fields) -> Result {
-    s.db.add_entry(fields.entry()?, &s.now()).await?;
-    history(&s, &method, &fields).await
+pub async fn add_entry(State(s): S, Mine(v): Mine, method: Method, fields: Fields) -> Result {
+    v.book.add_entry(fields.entry()?, &s.now()).await?;
+    history(&s, &v, &method, &fields).await
 }
 
-pub async fn update_entry(State(s): S, Id(id): Id, method: Method, fields: Fields) -> Result {
+pub async fn update_entry(
+    State(s): S,
+    Mine(v): Mine,
+    Id(id): Id,
+    method: Method,
+    fields: Fields,
+) -> Result {
     let entry = fields.entry()?;
-    found(s.db.update_entry(id, entry).await?)?;
-    history(&s, &method, &fields).await
+    found(v.book.update_entry(id, entry).await?)?;
+    history(&s, &v, &method, &fields).await
 }
 
-pub async fn delete_entry(State(s): S, Id(id): Id, method: Method, fields: Fields) -> Result {
-    found(s.db.delete_entry(id).await?)?;
-    history(&s, &method, &fields).await
+pub async fn delete_entry(
+    State(s): S,
+    Mine(v): Mine,
+    Id(id): Id,
+    method: Method,
+    fields: Fields,
+) -> Result {
+    found(v.book.delete_entry(id).await?)?;
+    history(&s, &v, &method, &fields).await
 }
 
 /// One history row, with its change worked out against the rest.
-async fn history_row(s: &Server, id: i64) -> Result<history::Row> {
-    let timeline = Timeline::new(&s.db.entries().await?);
+async fn history_row(s: &Server, v: &View, id: i64) -> Result<history::Row> {
+    let timeline = Timeline::new(&v.book.entries().await?);
     history::rows(&timeline, &s.now())
         .into_iter()
         .find(|r| r.id == id)
         .ok_or(Error::NotFound)
 }
 
-pub async fn edit_entry(State(s): S, Id(id): Id) -> Result {
+pub async fn edit_entry(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
     html(&pages::EntryRowEdit {
-        row: history_row(&s, id).await?,
+        row: history_row(&s, &v, id).await?,
     })
 }
 
-pub async fn show_entry(State(s): S, Id(id): Id) -> Result {
+pub async fn show_entry(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
     html(&pages::EntryRow {
-        row: history_row(&s, id).await?,
+        edit: true,
+        row: history_row(&s, &v, id).await?,
     })
 }
 
 /// The goals card. goals-changed redraws the chart, which draws the goal.
-async fn goals_list(s: &Server) -> Result {
-    let goals = goals::rows(&s.db.goals().await?, &s.now());
-    let mut res = html(&pages::GoalsList { goals })?;
+async fn goals_list(s: &Server, v: &View) -> Result {
+    let goals = goals::rows(&v.book.goals().await?, &s.now());
+    let mut res = html(&pages::GoalsList { goals, edit: true })?;
     res.headers_mut()
         .insert("HX-Trigger", HeaderValue::from_static("goals-changed"));
     Ok(res)
 }
 
-pub async fn add_goal(State(s): S, fields: Fields) -> Result {
+pub async fn add_goal(State(s): S, Mine(v): Mine, fields: Fields) -> Result {
     let (weight, from) = (fields.weight()?, fields.date("effective_from")?);
-    s.db.add_goal(weight, from, &s.now()).await?;
-    goals_list(&s).await
+    v.book.add_goal(weight, from, &s.now()).await?;
+    goals_list(&s, &v).await
 }
 
-pub async fn update_goal(State(s): S, Id(id): Id, fields: Fields) -> Result {
+pub async fn update_goal(State(s): S, Mine(v): Mine, Id(id): Id, fields: Fields) -> Result {
     let (weight, from) = (fields.weight()?, fields.date("effective_from")?);
-    found(s.db.update_goal(id, weight, from).await?)?;
-    goals_list(&s).await
+    found(v.book.update_goal(id, weight, from).await?)?;
+    goals_list(&s, &v).await
 }
 
-pub async fn delete_goal(State(s): S, Id(id): Id) -> Result {
-    found(s.db.delete_goal(id).await?)?;
-    goals_list(&s).await
+pub async fn delete_goal(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
+    found(v.book.delete_goal(id).await?)?;
+    goals_list(&s, &v).await
 }
 
 /// One goal row, marked current against the others.
-async fn goal_row(s: &Server, id: i64) -> Result<goals::Row> {
-    goals::rows(&s.db.goals().await?, &s.now())
+async fn goal_row(s: &Server, v: &View, id: i64) -> Result<goals::Row> {
+    goals::rows(&v.book.goals().await?, &s.now())
         .into_iter()
         .find(|r| r.goal.id == id)
         .ok_or(Error::NotFound)
 }
 
-pub async fn edit_goal(State(s): S, Id(id): Id) -> Result {
+pub async fn edit_goal(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
     html(&pages::GoalRowEdit {
-        row: goal_row(&s, id).await?,
+        row: goal_row(&s, &v, id).await?,
     })
 }
 
-pub async fn show_goal(State(s): S, Id(id): Id) -> Result {
+pub async fn show_goal(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
     html(&pages::GoalRow {
-        row: goal_row(&s, id).await?,
+        edit: true,
+        row: goal_row(&s, &v, id).await?,
     })
 }
 
 /// The markers card. markers-changed redraws the chart.
-async fn markers_list(s: &Server) -> Result {
-    let markers = s.db.markers().await?;
-    let mut res = html(&pages::MarkersList { markers })?;
+async fn markers_list(v: &View) -> Result {
+    let markers = v.book.markers().await?;
+    let mut res = html(&pages::MarkersList {
+        markers,
+        edit: true,
+    })?;
     res.headers_mut()
         .insert("HX-Trigger", HeaderValue::from_static("markers-changed"));
     Ok(res)
@@ -252,39 +279,39 @@ fn marker_fields(fields: &Fields) -> Result<(jiff::Zoned, String)> {
     }
 }
 
-pub async fn add_marker(State(s): S, fields: Fields) -> Result {
+pub async fn add_marker(State(s): S, Mine(v): Mine, fields: Fields) -> Result {
     let (date, note) = marker_fields(&fields)?;
-    s.db.add_marker(date, note, &s.now()).await?;
-    markers_list(&s).await
+    v.book.add_marker(date, note, &s.now()).await?;
+    markers_list(&v).await
 }
 
-pub async fn update_marker(State(s): S, Id(id): Id, fields: Fields) -> Result {
+pub async fn update_marker(Mine(v): Mine, Id(id): Id, fields: Fields) -> Result {
     let (date, note) = marker_fields(&fields)?;
-    found(s.db.update_marker(id, date, note).await?)?;
-    markers_list(&s).await
+    found(v.book.update_marker(id, date, note).await?)?;
+    markers_list(&v).await
 }
 
-pub async fn delete_marker(State(s): S, Id(id): Id) -> Result {
-    found(s.db.delete_marker(id).await?)?;
-    markers_list(&s).await
+pub async fn delete_marker(Mine(v): Mine, Id(id): Id) -> Result {
+    found(v.book.delete_marker(id).await?)?;
+    markers_list(&v).await
 }
 
-pub async fn edit_marker(State(s): S, Id(id): Id) -> Result {
-    let marker = s.db.marker(id).await?.ok_or(Error::NotFound)?;
+pub async fn edit_marker(Mine(v): Mine, Id(id): Id) -> Result {
+    let marker = v.book.marker(id).await?.ok_or(Error::NotFound)?;
     html(&pages::MarkerRowEdit { marker })
 }
 
-pub async fn show_marker(State(s): S, Id(id): Id) -> Result {
-    let marker = s.db.marker(id).await?.ok_or(Error::NotFound)?;
-    html(&pages::MarkerRow { marker })
+pub async fn show_marker(Mine(v): Mine, Id(id): Id) -> Result {
+    let marker = v.book.marker(id).await?.ok_or(Error::NotFound)?;
+    html(&pages::MarkerRow { marker, edit: true })
 }
 
-/// Every weigh-in as CSV, oldest first. The weight column stays in
+/// Every one of the caller's weigh-ins as CSV, oldest first. The weight column stays in
 /// kilograms — what the app shows and a spreadsheet expects — and three
 /// decimals of a kilogram are whole grams, so a round trip through import
 /// loses nothing.
-pub async fn export(State(s): S) -> Result {
-    let timeline = Timeline::new(&s.db.entries().await?);
+pub async fn export(State(s): S, Mine(v): Mine) -> Result {
+    let timeline = Timeline::new(&v.book.entries().await?);
     let mut csv = csv::WriterBuilder::new()
         .terminator(csv::Terminator::Any(b'\n'))
         .from_writer(Vec::new());
@@ -319,7 +346,7 @@ pub async fn import_form() -> Result {
 /// How many unreadable rows the result lists before saying how many more.
 const SHOWN_SKIPS: usize = 20;
 
-pub async fn import(State(s): S, mut form: Multipart) -> Result {
+pub async fn import(State(s): S, Mine(v): Mine, mut form: Multipart) -> Result {
     let (mut file, mut unit) = (None, None);
     while let Some(field) = form
         .next_field()
@@ -350,7 +377,7 @@ pub async fn import(State(s): S, mut form: Multipart) -> Result {
         .map_err(|e| bad_request(format!("could not parse CSV: {e:#}")))?;
 
     let read = import.readings.len();
-    let added = s.db.import(import.readings, &s.now()).await?;
+    let added = v.book.import(import.readings, &s.now()).await?;
     let unreadable = import.skipped.len();
     let mut shown = import.skipped;
     shown.truncate(SHOWN_SKIPS);
@@ -363,14 +390,13 @@ pub async fn import(State(s): S, mut form: Multipart) -> Result {
     })
 }
 
-pub async fn delete_everything(State(s): S) -> Result {
-    s.db.delete_everything().await?;
+pub async fn delete_everything(Mine(v): Mine) -> Result {
+    v.book.delete_everything().await?;
     Ok((StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response())
 }
 
-/// A snapshot of the whole database to download: goals, markers, overrides
-/// and ids included, which the CSV cannot carry. Copied into place, the app
-/// carries on from it.
+/// A snapshot of the whole database, everybody's, for the backup job. Copied
+/// into place, the app carries on from it.
 ///
 /// It is written to the temp directory (the Deployment mounts a writable
 /// /tmp for it) and read back before the directory goes: the database is a

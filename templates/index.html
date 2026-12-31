@@ -35,22 +35,30 @@
 		});
 	</script>
 </head>
-<body>
+{#- data-base: what the scripts put in front of the addresses they fetch, so a
+    coach's page asks for the data it is showing and not the coach's own. #}
+<body data-base="{{ base }}">
 	<header class="app-bar">
 		<span class="app-bar-title">Weight Tracker</span>
 	</header>
+	{% if !account.people.is_empty() %}
+	<nav class="people" aria-label="Whose weigh-ins">
+		{% for p in account.people %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}
+	</nav>
+	{% endif %}
 	<main class="container">
+		{% if let Some(name) = account.of %}<p class="viewing">You're looking at {{ name }}'s weigh-ins. You can't change anything here.</p>{% endif %}
 		<div class="tab-panel" id="tab-log">
 			<section class="card">
 				<h2>Weekly summary</h2>
-				<div hx-get="/summary" hx-trigger="entries-changed from:body, time-passed from:body" hx-swap="innerHTML">
+				<div hx-get="{{ base }}/summary" hx-trigger="entries-changed from:body, time-passed from:body" hx-swap="innerHTML">
 					{% include "summary.html" %}
 				</div>
 			</section>
 			{% include "trend_card.html" %}
-			{% include "markers_form_card.html" %}
+			{% if edit %}{% include "markers_form_card.html" %}{% endif %}
 			{% include "markers_list.html" %}
-			{% include "goal_form_card.html" %}
+			{% if edit %}{% include "goal_form_card.html" %}{% endif %}
 			{% include "goals_list.html" %}
 		</div>
 
@@ -61,12 +69,14 @@
 
 		{% include "overnight_tab.html" %}
 
-		{% include "settings_tab.html" %}
+		{% if edit %}{% include "settings_tab.html" %}{% endif %}
 	</main>
 
+	{% if edit %}
 	{% include "log_dialog.html" %}
 
 	<button type="button" class="fab" id="log-fab" aria-label="Log a weigh-in">+</button>
+	{% endif %}
 
 	<nav class="tab-bar">
 		<button type="button" class="tab-btn active" data-tab="log">
@@ -78,9 +88,11 @@
 		<button type="button" class="tab-btn" data-tab="overnight">
 			<span class="tab-icon">⚖️</span><span>Overnight</span>
 		</button>
+		{% if edit %}
 		<button type="button" class="tab-btn" data-tab="settings">
 			<span class="tab-icon">⚙</span><span>Settings</span>
 		</button>
+		{% endif %}
 	</nav>
 
 	<script src="/static/chart.min.js"></script>

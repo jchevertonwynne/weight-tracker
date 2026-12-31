@@ -1,22 +1,14 @@
-ADDR ?= 0.0.0.0:8080
+ADDR ?= 127.0.0.1:8090
 DB ?= weight-tracker.db
-# There is no Cloudflare Access in front of a local server, so every request
-# arrives with no identity header and would be refused. DEV_USER supplies one.
-DEV_USER ?= dev@example.com
-# The addresses Access admits, which in production come from a ConfigMap the
-# homelab repo generates from its access-policy.json. Empty here, so a local
-# run admits whoever it is told to be. Set it to try the closed set (DEV_USER
-# is admitted either way): make run ALLOWED='a@example.com,b@example.com'
-ALLOWED ?=
 # The zone the morning/evening split is judged in. The Deployment sets the
 # same; without it the split follows this machine's own zone.
 TZ ?= Europe/London
 
-.PHONY: run build test test-zones check lint fmt clean help
+.PHONY: run run-accounts build test test-zones check lint fmt clean help
 
 help:
-	@echo "make run        - run locally on $(ADDR) as $(DEV_USER), in $(TZ)"
-	@echo "                  ALLOWED='a@x.com,b@x.com' to try the closed allowlist"
+	@echo "make run        - run locally on $(ADDR), always signed in, in $(TZ)"
+	@echo "make run-accounts - the same, signing in with 'make run' in the accounts repo"
 	@echo "make build      - release build into target/release/"
 	@echo "make check      - everything CI runs: rustfmt, clippy, tests, tests in other zones"
 	@echo "make test       - cargo test"
@@ -26,7 +18,14 @@ help:
 	@echo "make clean      - remove build output and the local dev database"
 
 run:
-	TZ=$(TZ) cargo run -- --addr $(ADDR) --db $(DB) --dev-user $(DEV_USER) --allowed-emails '$(ALLOWED)'
+	TZ=$(TZ) cargo run -- --addr $(ADDR) --db $(DB) --dev
+
+# The token is the one the accounts repo's dev-apps.json has the hash of.
+run-accounts:
+	mkdir -p target/dev && printf weight-tracker-dev-token > target/dev/accounts-token
+	PUBLIC_URL=http://localhost:8090 ACCOUNTS_URL=http://localhost:8098 \
+	ACCOUNTS_API_URL=http://127.0.0.1:8099 ACCOUNTS_TOKEN_FILE=target/dev/accounts-token \
+	TZ=$(TZ) cargo run -- --addr 127.0.0.1:8090 --db $(DB) --pprof-addr 127.0.0.1:6062
 
 build:
 	cargo build --release

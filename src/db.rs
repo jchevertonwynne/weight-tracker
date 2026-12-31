@@ -7,6 +7,8 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, anyhow};
 use homelab::trace::{OpenTelemetrySpanExt as _, Status};
@@ -51,6 +53,23 @@ CREATE TABLE IF NOT EXISTS markers (
 CREATE INDEX IF NOT EXISTS idx_markers_date ON markers (date);
 ";
 
+/// Version 2: every row belongs to an account of the accounts service, by its
+/// id. NULL is from before there were accounts: nobody's, and seen by nobody,
+/// until [`Db::claim`] gives them all to that service's owner.
+///
+/// The indexes lead with the owner, since every query does.
+const OWNERS: &str = "
+ALTER TABLE entries ADD COLUMN owner TEXT;
+ALTER TABLE goals   ADD COLUMN owner TEXT;
+ALTER TABLE markers ADD COLUMN owner TEXT;
+DROP INDEX idx_entries_recorded_at;
+DROP INDEX idx_goals_effective_from;
+DROP INDEX idx_markers_date;
+CREATE INDEX idx_entries_owner ON entries (owner, recorded_at);
+CREATE INDEX idx_goals_owner   ON goals   (owner, effective_from);
+CREATE INDEX idx_markers_owner ON markers (owner, date);
+";
+
 /// What a weigh-in is created or updated with.
 #[derive(Clone, Debug)]
 pub struct EntryFields {
@@ -65,6 +84,17 @@ pub struct EntryFields {
 #[derive(Clone)]
 pub struct Db {
     pool: r2d2::Pool<SqliteConnectionManager>,
+    /// Whether there are rows from before accounts that nobody has claimed.
+    unclaimed: Arc<AtomicBool>,
+}
+
+/// One account's data, and the only way to any: a query cannot be written
+/// here without saying whose rows it is for. An id that belongs to somebody
+/// else is treated as one that is not there.
+#[derive(Clone)]
+pub struct Book {
+    db: Db,
+    owner: Arc<str>,
 }
 
 impl Db {
@@ -79,8 +109,52 @@ impl Db {
             .context("open sqlite")?;
         let mut conn = pool.get().context("open sqlite")?;
         migrate(&mut conn)?;
+        let unclaimed: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE owner IS NULL)
+                 OR EXISTS (SELECT 1 FROM goals   WHERE owner IS NULL)
+                 OR EXISTS (SELECT 1 FROM markers WHERE owner IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
         drop(conn);
-        Ok(Db { pool })
+        Ok(Db {
+            pool,
+            unclaimed: Arc::new(AtomicBool::new(unclaimed)),
+        })
+    }
+
+    /// The data of the account `owner`.
+    pub fn book(&self, owner: &str) -> Book {
+        Book {
+            db: self.clone(),
+            owner: owner.into(),
+        }
+    }
+
+    /// Gives `owner` everything from before there were accounts. Free to call
+    /// on every request: once it is done there is nothing to look for.
+    pub async fn claim(&self, owner: &str) -> Result<()> {
+        if !self.unclaimed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let owner = owner.to_string();
+        let rows = self
+            .run("db.Claim", move |c| {
+                let tx = c.transaction()?;
+                let mut rows = 0;
+                for table in ["entries", "goals", "markers"] {
+                    rows += tx.execute(
+                        &format!("UPDATE {table} SET owner = ? WHERE owner IS NULL"),
+                        [&owner],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(rows)
+            })
+            .await?;
+        self.unclaimed.store(false, Ordering::Release);
+        tracing::info!(rows, "the owner has claimed the data from before accounts");
+        Ok(())
     }
 
     /// The journal mode in effect, so startup can say whether WAL took.
@@ -114,12 +188,41 @@ impl Db {
         result
     }
 
+    /// Writes a consistent snapshot of the database to `path`, which must not
+    /// exist yet. VACUUM INTO reads through a snapshot like any other query,
+    /// so it neither stops nor blocks writers, and it includes what is still
+    /// in the write-ahead log — which copying the file would miss. The result
+    /// is compacted and self-contained, with no -wal or -shm beside it.
+    pub async fn backup_to(&self, path: &Path) -> Result<()> {
+        let path = path.to_string_lossy().into_owned();
+        self.run("db.BackupTo", move |c| {
+            c.execute("VACUUM INTO ?", [&path])
+                .with_context(|| format!("vacuum into {path}"))?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl Book {
+    /// [`Db::run`], with whose rows to keep to.
+    async fn run<T: Send + 'static>(
+        &self,
+        op: &'static str,
+        f: impl FnOnce(&mut Connection, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let owner = Arc::clone(&self.owner);
+        self.db.run(op, move |c| f(c, &owner)).await
+    }
+
     /// Every weigh-in, newest first.
     pub async fn entries(&self) -> Result<Vec<Entry>> {
-        self.run("db.ListEntries", |c| {
-            let mut stmt = c.prepare(&format!("{SELECT_ENTRY} ORDER BY recorded_at DESC"))?;
+        self.run("db.ListEntries", move |c, owner| {
+            let mut stmt = c.prepare(&format!(
+                "{SELECT_ENTRY} WHERE owner = ? ORDER BY recorded_at DESC"
+            ))?;
             Ok(stmt
-                .query_map([], entry)?
+                .query_map([owner], entry)?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .await
@@ -127,10 +230,10 @@ impl Db {
 
     pub async fn add_entry(&self, fields: EntryFields, now: &Zoned) -> Result<i64> {
         let now = Stamp(now.clone());
-        self.run("db.CreateEntry", move |c| {
+        self.run("db.CreateEntry", move |c, owner| {
             c.execute(
-                "INSERT INTO entries (recorded_at, weight_g, period_override, created_at) VALUES (?, ?, ?, ?)",
-                params![Stamp(fields.recorded_at), fields.weight, fields.period_override, now],
+                "INSERT INTO entries (owner, recorded_at, weight_g, period_override, created_at) VALUES (?, ?, ?, ?, ?)",
+                params![owner, Stamp(fields.recorded_at), fields.weight, fields.period_override, now],
             )?;
             Ok(c.last_insert_rowid())
         })
@@ -139,10 +242,10 @@ impl Db {
 
     /// Whether there was an entry `id` to update.
     pub async fn update_entry(&self, id: i64, fields: EntryFields) -> Result<bool> {
-        self.run("db.UpdateEntry", move |c| {
+        self.run("db.UpdateEntry", move |c, owner| {
             let changed = c.execute(
-                "UPDATE entries SET recorded_at = ?, weight_g = ?, period_override = ? WHERE id = ?",
-                params![Stamp(fields.recorded_at), fields.weight, fields.period_override, id],
+                "UPDATE entries SET recorded_at = ?, weight_g = ?, period_override = ? WHERE id = ? AND owner = ?",
+                params![Stamp(fields.recorded_at), fields.weight, fields.period_override, id, owner],
             )?;
             Ok(changed > 0)
         })
@@ -159,21 +262,21 @@ impl Db {
     /// `readings` is added once.
     pub async fn import(&self, readings: Vec<(Zoned, Grams)>, now: &Zoned) -> Result<usize> {
         let now = clock::to_stored(now);
-        self.run("db.ImportEntries", move |c| {
+        self.run("db.ImportEntries", move |c, owner| {
             let tx = c.transaction()?;
             let mut seen: HashSet<String> = tx
-                .prepare("SELECT recorded_at FROM entries")?
-                .query_map([], |r| r.get(0))?
+                .prepare("SELECT recorded_at FROM entries WHERE owner = ?")?
+                .query_map([owner], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let mut added = 0;
             {
                 let mut insert = tx.prepare(
-                    "INSERT INTO entries (recorded_at, weight_g, created_at) VALUES (?, ?, ?)",
+                    "INSERT INTO entries (owner, recorded_at, weight_g, created_at) VALUES (?, ?, ?, ?)",
                 )?;
                 for (at, weight) in readings {
                     let at = clock::to_stored(&at);
                     if seen.insert(at.clone()) {
-                        insert.execute(params![at, weight, now])?;
+                        insert.execute(params![owner, at, weight, now])?;
                         added += 1;
                     }
                 }
@@ -186,19 +289,23 @@ impl Db {
 
     /// Every goal, newest first.
     pub async fn goals(&self) -> Result<Vec<Goal>> {
-        self.run("db.ListGoals", |c| {
-            let mut stmt = c.prepare(&format!("{SELECT_GOAL} ORDER BY effective_from DESC"))?;
-            Ok(stmt.query_map([], goal)?.collect::<rusqlite::Result<_>>()?)
+        self.run("db.ListGoals", move |c, owner| {
+            let mut stmt = c.prepare(&format!(
+                "{SELECT_GOAL} WHERE owner = ? ORDER BY effective_from DESC"
+            ))?;
+            Ok(stmt
+                .query_map([owner], goal)?
+                .collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
 
     pub async fn add_goal(&self, weight: Grams, from: Zoned, now: &Zoned) -> Result<i64> {
         let now = Stamp(now.clone());
-        self.run("db.CreateGoal", move |c| {
+        self.run("db.CreateGoal", move |c, owner| {
             c.execute(
-                "INSERT INTO goals (weight_g, effective_from, created_at) VALUES (?, ?, ?)",
-                params![weight, Stamp(from), now],
+                "INSERT INTO goals (owner, weight_g, effective_from, created_at) VALUES (?, ?, ?, ?)",
+                params![owner, weight, Stamp(from), now],
             )?;
             Ok(c.last_insert_rowid())
         })
@@ -206,10 +313,10 @@ impl Db {
     }
 
     pub async fn update_goal(&self, id: i64, weight: Grams, from: Zoned) -> Result<bool> {
-        self.run("db.UpdateGoal", move |c| {
+        self.run("db.UpdateGoal", move |c, owner| {
             let changed = c.execute(
-                "UPDATE goals SET weight_g = ?, effective_from = ? WHERE id = ?",
-                params![weight, Stamp(from), id],
+                "UPDATE goals SET weight_g = ?, effective_from = ? WHERE id = ? AND owner = ?",
+                params![weight, Stamp(from), id, owner],
             )?;
             Ok(changed > 0)
         })
@@ -222,31 +329,35 @@ impl Db {
 
     /// Every marker, newest first.
     pub async fn markers(&self) -> Result<Vec<Marker>> {
-        self.run("db.ListMarkers", |c| {
-            let mut stmt = c.prepare(&format!("{SELECT_MARKER} ORDER BY date DESC"))?;
+        self.run("db.ListMarkers", move |c, owner| {
+            let mut stmt = c.prepare(&format!(
+                "{SELECT_MARKER} WHERE owner = ? ORDER BY date DESC"
+            ))?;
             Ok(stmt
-                .query_map([], marker)?
+                .query_map([owner], marker)?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
 
     pub async fn marker(&self, id: i64) -> Result<Option<Marker>> {
-        self.run("db.GetMarker", move |c| {
-            Ok(
-                c.query_row(&format!("{SELECT_MARKER} WHERE id = ?"), [id], marker)
-                    .optional()?,
+        self.run("db.GetMarker", move |c, owner| {
+            Ok(c.query_row(
+                &format!("{SELECT_MARKER} WHERE id = ? AND owner = ?"),
+                params![id, owner],
+                marker,
             )
+            .optional()?)
         })
         .await
     }
 
     pub async fn add_marker(&self, date: Zoned, note: String, now: &Zoned) -> Result<i64> {
         let now = Stamp(now.clone());
-        self.run("db.CreateMarker", move |c| {
+        self.run("db.CreateMarker", move |c, owner| {
             c.execute(
-                "INSERT INTO markers (date, note, created_at) VALUES (?, ?, ?)",
-                params![Stamp(date), note, now],
+                "INSERT INTO markers (owner, date, note, created_at) VALUES (?, ?, ?, ?)",
+                params![owner, Stamp(date), note, now],
             )?;
             Ok(c.last_insert_rowid())
         })
@@ -254,10 +365,10 @@ impl Db {
     }
 
     pub async fn update_marker(&self, id: i64, date: Zoned, note: String) -> Result<bool> {
-        self.run("db.UpdateMarker", move |c| {
+        self.run("db.UpdateMarker", move |c, owner| {
             let changed = c.execute(
-                "UPDATE markers SET date = ?, note = ? WHERE id = ?",
-                params![Stamp(date), note, id],
+                "UPDATE markers SET date = ?, note = ? WHERE id = ? AND owner = ?",
+                params![Stamp(date), note, id, owner],
             )?;
             Ok(changed > 0)
         })
@@ -268,35 +379,25 @@ impl Db {
         self.delete("db.DeleteMarker", "markers", id).await
     }
 
-    /// Removes every entry, goal and marker, together or not at all.
+    /// Removes every entry, goal and marker of the account, together or not at all.
     pub async fn delete_everything(&self) -> Result<()> {
-        self.run("db.DeleteAllData", |c| {
+        self.run("db.DeleteAllData", move |c, owner| {
             let tx = c.transaction()?;
-            tx.execute_batch("DELETE FROM entries; DELETE FROM goals; DELETE FROM markers;")?;
+            for table in ["entries", "goals", "markers"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE owner = ?"), [owner])?;
+            }
             tx.commit()?;
             Ok(())
         })
         .await
     }
 
-    /// Writes a consistent snapshot of the database to `path`, which must not
-    /// exist yet. VACUUM INTO reads through a snapshot like any other query,
-    /// so it neither stops nor blocks writers, and it includes what is still
-    /// in the write-ahead log — which copying the file would miss. The result
-    /// is compacted and self-contained, with no -wal or -shm beside it.
-    pub async fn backup_to(&self, path: &Path) -> Result<()> {
-        let path = path.to_string_lossy().into_owned();
-        self.run("db.BackupTo", move |c| {
-            c.execute("VACUUM INTO ?", [&path])
-                .with_context(|| format!("vacuum into {path}"))?;
-            Ok(())
-        })
-        .await
-    }
-
     async fn delete(&self, op: &'static str, table: &'static str, id: i64) -> Result<bool> {
-        self.run(op, move |c| {
-            Ok(c.execute(&format!("DELETE FROM {table} WHERE id = ?"), [id])? > 0)
+        self.run(op, move |c, owner| {
+            Ok(c.execute(
+                &format!("DELETE FROM {table} WHERE id = ? AND owner = ?"),
+                params![id, owner],
+            )? > 0)
         })
         .await
     }
@@ -320,7 +421,7 @@ fn configure(c: &mut Connection) -> rusqlite::Result<()> {
 /// The schema, one step per user_version: a file at version n has had the
 /// first n applied. Never edit a step that has shipped; add a new one.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA)])
+    Migrations::new(vec![M::up(SCHEMA), M::up(OWNERS)])
 }
 
 /// Brings any database up to the current schema. A file that is ahead of
@@ -517,10 +618,15 @@ mod tests {
         Fixture { _dir: dir, path }
     }
 
-    fn open() -> (Fixture, Db) {
+    /// The one account most tests need.
+    fn open_at(path: &Path) -> Book {
+        Db::open(path).unwrap().book("me")
+    }
+
+    fn open() -> (Fixture, Book) {
         let f = fixture();
-        let db = Db::open(&f.path).unwrap();
-        (f, db)
+        let book = open_at(&f.path);
+        (f, book)
     }
 
     fn fields(t: &str, g: i64, period: Option<Period>) -> EntryFields {
@@ -535,7 +641,7 @@ mod tests {
         Zoned::now()
     }
 
-    impl Db {
+    impl Book {
         async fn entry(&self, id: i64) -> Result<Option<Entry>> {
             Ok(self.entries().await?.into_iter().find(|e| e.id == id))
         }
@@ -548,12 +654,12 @@ mod tests {
     #[tokio::test]
     async fn reopening_keeps_the_data() {
         let f = fixture();
-        let db = Db::open(&f.path).unwrap();
+        let db = open_at(&f.path);
         db.add_entry(fields("2026-08-16 07:30", 82400, None), &now())
             .await
             .unwrap();
         drop(db);
-        assert_eq!(Db::open(&f.path).unwrap().entries().await.unwrap().len(), 1);
+        assert_eq!(open_at(&f.path).entries().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -693,6 +799,90 @@ mod tests {
             .unwrap();
     }
 
+    async fn fill(book: &Book) {
+        book.add_entry(fields("2026-08-16 07:30", 82400, None), &now())
+            .await
+            .unwrap();
+        book.add_goal(Grams(78000), at("2026-08-01 00:00"), &now())
+            .await
+            .unwrap();
+        book.add_marker(at("2026-08-10 00:00"), "note".into(), &now())
+            .await
+            .unwrap();
+    }
+
+    /// How many entries, goals and markers.
+    async fn count(book: &Book) -> (usize, usize, usize) {
+        (
+            book.entries().await.unwrap().len(),
+            book.goals().await.unwrap().len(),
+            book.markers().await.unwrap().len(),
+        )
+    }
+
+    // Every query there is, tried on somebody else's rows by their real ids.
+    #[tokio::test]
+    async fn accounts_never_touch_each_others_rows() {
+        let (_f, sam) = open();
+        let alex = sam.db.book("alex");
+        fill(&sam).await;
+        assert_eq!(count(&alex).await, (0, 0, 0));
+
+        let entry = sam.entries().await.unwrap()[0].id;
+        let goal = sam.goals().await.unwrap()[0].id;
+        let marker = sam.markers().await.unwrap()[0].id;
+        let day = || at("2026-01-01 00:00");
+        let changed = fields("2026-01-01 07:00", 1, None);
+        assert!(!alex.update_entry(entry, changed).await.unwrap());
+        assert!(!alex.update_goal(goal, Grams(1), day()).await.unwrap());
+        assert!(!alex.update_marker(marker, day(), "x".into()).await.unwrap());
+        assert!(alex.marker(marker).await.unwrap().is_none());
+        assert!(!alex.delete_entry(entry).await.unwrap());
+        assert!(!alex.delete_goal(goal).await.unwrap());
+        assert!(!alex.delete_marker(marker).await.unwrap());
+        // The same moment is a duplicate only within one account.
+        let reading = vec![(at("2026-08-16 07:30"), Grams(90000))];
+        assert_eq!(alex.import(reading, &now()).await.unwrap(), 1);
+        alex.delete_everything().await.unwrap();
+
+        assert_eq!(count(&alex).await, (0, 0, 0));
+        assert_eq!(count(&sam).await, (1, 1, 1));
+        assert_eq!(sam.entries().await.unwrap()[0].weight, Grams(82400));
+        assert_eq!(sam.goals().await.unwrap()[0].weight, Grams(78000));
+        assert_eq!(sam.markers().await.unwrap()[0].note, "note");
+    }
+
+    // The file as the build before accounts left it.
+    #[tokio::test]
+    async fn data_from_before_accounts_waits_for_the_owner() {
+        let f = fixture();
+        seed(&f.path, SCHEMA);
+        seed(
+            &f.path,
+            "PRAGMA user_version = 1;
+             INSERT INTO entries VALUES (7, '2026-08-14T06:00:00Z', 81647, 'evening', 'x');
+             INSERT INTO goals VALUES (3, 78000, '2026-07-31T23:00:00Z', 'x');
+             INSERT INTO markers VALUES (5, '2026-07-31T23:00:00Z', 'started', 'x');",
+        );
+        let me = open_at(&f.path);
+        assert_eq!(count(&me).await, (0, 0, 0), "nobody's until claimed");
+        // Still waiting after a restart nobody signed in before.
+        let db = Db::open(&f.path).unwrap();
+        db.claim("me").await.unwrap();
+        db.claim("somebody else").await.unwrap();
+        assert_eq!(count(&db.book("me")).await, (1, 1, 1));
+        assert_eq!(count(&db.book("somebody else")).await, (0, 0, 0));
+        let e = db.book("me").entry(7).await.unwrap().unwrap();
+        assert_eq!(
+            (e.weight, e.period_override),
+            (Grams(81647), Some(Period::Evening))
+        );
+        // And claimed for good.
+        let again = Db::open(&f.path).unwrap();
+        again.claim("somebody else").await.unwrap();
+        assert_eq!(count(&again.book("me")).await, (1, 1, 1));
+    }
+
     /// What existing rows look like on disk, written by the previous build.
     #[tokio::test]
     async fn reads_rows_in_the_stored_format() {
@@ -701,13 +891,13 @@ mod tests {
         Connection::open(&f.path)
             .unwrap()
             .execute_batch(
-                "INSERT INTO entries (id, recorded_at, weight_g, period_override, created_at) VALUES
-                    (7, '2026-08-14T06:00:00Z', 81647, 'evening', '2026-08-14T06:00:00Z');
-                 INSERT INTO goals (id, weight_g, effective_from, created_at) VALUES
-                    (3, 78000, '2026-07-31T23:00:00Z', '2026-07-31T23:00:00Z');",
+                "INSERT INTO entries (owner, id, recorded_at, weight_g, period_override, created_at) VALUES
+                    ('me', 7, '2026-08-14T06:00:00Z', 81647, 'evening', '2026-08-14T06:00:00Z');
+                 INSERT INTO goals (owner, id, weight_g, effective_from, created_at) VALUES
+                    ('me', 3, 78000, '2026-07-31T23:00:00Z', '2026-07-31T23:00:00Z');",
             )
             .unwrap();
-        let db = Db::open(&f.path).unwrap();
+        let db = open_at(&f.path);
         let e = db.entry(7).await.unwrap().unwrap();
         assert_eq!(
             e.recorded_at.timestamp(),
@@ -789,7 +979,8 @@ mod tests {
     async fn migrates_the_oldest_schema() {
         let f = fixture();
         seed(&f.path, OLDEST_SCHEMA);
-        let db = Db::open(&f.path).unwrap();
+        Db::open(&f.path).unwrap().claim("me").await.unwrap();
+        let db = open_at(&f.path);
         let e = &db.entries().await.unwrap()[0];
         assert_eq!((e.weight, e.period_override), (Grams(82400), None));
         assert!(
@@ -806,7 +997,8 @@ mod tests {
     async fn migrates_kilograms_to_grams() {
         let f = fixture();
         seed(&f.path, KILOGRAM_SCHEMA);
-        let db = Db::open(&f.path).unwrap();
+        Db::open(&f.path).unwrap().claim("me").await.unwrap();
+        let db = open_at(&f.path);
         let mut entries = db.entries().await.unwrap();
         entries.sort_by_key(|e| e.id);
         let got: Vec<_> = entries
@@ -844,9 +1036,9 @@ mod tests {
             .unwrap();
         assert!(id > 3);
 
-        // The indexes the rebuild dropped are back.
+        // The indexes are the ones every query uses.
         let c = Connection::open(&f.path).unwrap();
-        for index in ["idx_entries_recorded_at", "idx_goals_effective_from"] {
+        for index in ["idx_entries_owner", "idx_goals_owner"] {
             let found: Option<String> = c
                 .query_row(
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -874,32 +1066,30 @@ mod tests {
     #[test]
     fn a_new_file_is_at_the_latest_version() {
         let (f, _db) = open();
-        assert_eq!(user_version(&f.path), 1);
+        assert_eq!(user_version(&f.path), 2);
     }
 
-    // Every file from before versioning is adopted at version 1, whatever
-    // shape it was in.
+    // Every file from before versioning is adopted, whatever shape it was in.
     #[test]
     fn unversioned_files_are_adopted() {
         for schema in [OLDEST_SCHEMA, KILOGRAM_SCHEMA] {
             let f = fixture();
             seed(&f.path, schema);
             drop(Db::open(&f.path).unwrap());
-            assert_eq!(user_version(&f.path), 1);
+            assert_eq!(user_version(&f.path), 2);
         }
-        // Already in grams: only the version changes.
-        let (f, db) = open();
-        drop(db);
-        seed(&f.path, "PRAGMA user_version = 0");
+        // Already in grams.
+        let f = fixture();
+        seed(&f.path, SCHEMA);
         drop(Db::open(&f.path).unwrap());
-        assert_eq!(user_version(&f.path), 1);
+        assert_eq!(user_version(&f.path), 2);
     }
 
     #[test]
     fn a_file_ahead_of_this_build_is_refused() {
         let (f, db) = open();
         drop(db);
-        seed(&f.path, "PRAGMA user_version = 2");
+        seed(&f.path, "PRAGMA user_version = 3");
         assert!(Db::open(&f.path).is_err());
     }
 
@@ -907,8 +1097,9 @@ mod tests {
     async fn migrating_again_changes_nothing() {
         let f = fixture();
         seed(&f.path, KILOGRAM_SCHEMA);
+        Db::open(&f.path).unwrap().claim("me").await.unwrap();
         for _ in 0..3 {
-            let db = Db::open(&f.path).unwrap();
+            let db = open_at(&f.path);
             let entries = db.entries().await.unwrap();
             assert_eq!(entries.len(), 3);
             assert!(
@@ -921,12 +1112,13 @@ mod tests {
     #[test]
     fn connections_are_configured() {
         let (f, db) = open();
-        assert_eq!(db.journal_mode().unwrap(), "wal");
+        assert_eq!(db.db.journal_mode().unwrap(), "wal");
         drop(db);
         // Stored in the file, so it holds across a reopen.
-        let db = Db::open(&f.path).unwrap();
-        assert_eq!(db.journal_mode().unwrap(), "wal");
+        let db = open_at(&f.path);
+        assert_eq!(db.db.journal_mode().unwrap(), "wal");
         let timeout: i64 = db
+            .db
             .pool
             .get()
             .unwrap()
@@ -953,12 +1145,12 @@ mod tests {
 
         let out = tempfile::tempdir().unwrap();
         let path = out.path().join("backup.db");
-        db.backup_to(&path).await.unwrap();
+        db.db.backup_to(&path).await.unwrap();
         assert!(!out.path().join("backup.db-wal").exists());
 
         // Writes still in the log are in the copy, and so is everything the
         // CSV cannot carry.
-        let restored = Db::open(&path).unwrap();
+        let restored = open_at(&path);
         let entries = restored.entries().await.unwrap();
         assert_eq!(entries.len(), 5);
         assert!(
@@ -977,7 +1169,7 @@ mod tests {
 
         // An existing file is refused, and left alone.
         std::fs::write(out.path().join("taken.db"), "not a database").unwrap();
-        assert!(db.backup_to(&out.path().join("taken.db")).await.is_err());
+        assert!(db.db.backup_to(&out.path().join("taken.db")).await.is_err());
         assert_eq!(
             std::fs::read_to_string(out.path().join("taken.db")).unwrap(),
             "not a database"

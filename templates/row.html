@@ -10,6 +10,7 @@
 			<span class="chip {% if change.0 > 0 %}chip-gain{% else %}chip-loss{% endif %}">{{ change.delta() }} today</span>
 		{% endif %}
 	</div>
+	{% if edit %}
 	{#- A single edit affordance keeps the row compact; Delete lives inside the
 	    edit form (see row_edit.html), gating a rare, destructive action behind
 	    a deliberate step instead of a red button on every row. #}
@@ -19,4 +20,5 @@
 			<path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
 		</svg>
 	</button>
+	{% endif %}
 </div>

@@ -1,114 +1,238 @@
-use axum::extract::{Request, State};
+//! Who is asking, and whose weigh-ins they may see.
+//!
+//! The front page is public and everything else belongs to somebody. People
+//! sign in through the accounts service (accounts.jchevertonwynne.uk), and
+//! see and change what is theirs. Someone they have made a coach can look at
+//! it, under /u/{account}, and change nothing.
+//!
+//! Which of the two a request is for is settled in this file and nowhere else.
+//! A handler asks for a [`View`], which is whoever's page it is, or for
+//! [`Mine`], which is only ever the caller's own; every one that changes
+//! something asks for `Mine`. Neither can be had without the check.
+//!
+//! Nothing here reads the Cloudflare Access header. With no Access in front of
+//! the hostname it is whatever the visitor sent.
+
+use std::sync::Arc;
+
+use axum::extract::{FromRequestParts, RawPathParams, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::Response;
-use homelab::access;
+use axum::response::{IntoResponse, Redirect, Response};
+use homelab::account::{Accounts, Caller, Manifest, Role};
 use subtle::ConstantTimeEq as _;
 
 use super::Server;
+use super::error::Error;
+use crate::db::Book;
 
-/// Resolves the caller or refuses the request.
-///
-/// This app stores one person's weigh-ins and has no login, no accounts and
-/// no per-user data: everyone who gets in sees and edits the same entries.
-/// So the only question it asks is whether the caller is on this hostname's
-/// Access allowlist, which is also why that list is the whole of its
-/// authorisation model.
-///
-/// Refusing a request with no header at all matters as much as refusing an
-/// unlisted one. If the Access application in front of this hostname were
-/// removed, misconfigured or bypassed, the header would simply stop
-/// arriving, and treating that as "no identity required" would put a year of
-/// weigh-ins on the public internet. The NetworkPolicy is what makes the
-/// header itself trustworthy: apps/weight-tracker/networkpolicy.yaml in the
-/// homelab repo admits the cloudflared pod and the backup job, so nothing
-/// else in the cluster can set it to anything it likes.
-pub async fn authenticate(State(s): State<Server>, req: Request, next: Next) -> Response {
-    let mut res = match refusal(&s, req.headers()) {
-        Some(refused) => refused,
-        None => next.run(req).await,
+/// What a coach may do. There is no permission for changing anything: that
+/// takes being the account itself.
+const READ: &str = "weight:read";
+
+/// What this app tells the accounts service about itself.
+pub fn manifest() -> Manifest {
+    let coach = Role {
+        label: "Coach (read only)".into(),
+        can: [READ.to_string()].into(),
     };
+    Manifest {
+        label: "Weight tracker".into(),
+        roles: [("coach".to_string(), coach)].into(),
+        ..Default::default()
+    }
+}
+
+#[derive(Clone)]
+pub enum Who {
+    Accounts {
+        accounts: Accounts,
+        /// The accounts site, for the page to link to.
+        site: Arc<str>,
+    },
+    /// `--dev`, and the tests: whoever the x-test-user header names, or the
+    /// first of these with no header.
+    Fixed(Arc<Vec<Caller>>),
+}
+
+impl Who {
+    async fn caller(&self, headers: &HeaderMap) -> anyhow::Result<Option<Caller>> {
+        match self {
+            Who::Accounts { accounts, .. } => accounts.caller(headers).await,
+            Who::Fixed(callers) => match headers.get("x-test-user").map(HeaderValue::as_bytes) {
+                None => Ok(callers.first().cloned()),
+                Some(b"accounts-is-down") => anyhow::bail!("down"),
+                Some(id) => Ok(callers
+                    .iter()
+                    .find(|c| c.account.id.as_bytes() == id)
+                    .cloned()),
+            },
+        }
+    }
+
+    /// Where people manage their account and who they share with.
+    pub fn site(&self) -> Option<&str> {
+        match self {
+            Who::Accounts { site, .. } => Some(site),
+            Who::Fixed(_) => None,
+        }
+    }
+}
+
+/// Finds out who is calling, and turns away anyone who is not signed in from
+/// everything but the front page.
+pub async fn authenticate(State(s): State<Server>, mut req: Request, next: Next) -> Response {
+    let mut res = match s.who.caller(req.headers()).await {
+        Ok(Some(caller)) => match prepare(&s, &caller).await {
+            Ok(()) => {
+                req.extensions_mut().insert(caller);
+                next.run(req).await
+            }
+            Err(err) => Error::Internal(err).into_response(),
+        },
+        Ok(None) if req.uri().path() == "/" => super::handlers::welcome().await.into_response(),
+        Ok(None) => signed_out(&req),
+        // Not "signed out", which would have someone sign in again to no
+        // effect.
+        Err(err) => {
+            tracing::error!(error = format!("{err:#}"), "who is calling");
+            homelab::http::error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Signing in isn't working just now. Try again in a minute.",
+            )
+        }
+    };
+    let headers = res.headers_mut();
     // Every page here is one person's weight history. None of it may be
     // served from a shared cache, Cloudflare's edge included.
-    res.headers_mut()
+    headers
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
+    // Nor framed by another page, which could have someone click through it.
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
     res
 }
 
-fn refusal(s: &Server, headers: &HeaderMap) -> Option<Response> {
-    let Some(email) = access::email(headers, s.allow.dev_user()) else {
-        tracing::error!(
-            header = access::EMAIL_HEADER,
-            "no Access header and no --dev-user configured"
-        );
-        return Some(homelab::http::error(
-            StatusCode::FORBIDDEN,
-            "not authenticated",
-        ));
-    };
-    // Access checks its policy when it issues a session and not again, so
-    // someone taken off the policy keeps a working header until that session
-    // expires — a month, at this hostname's session length. This is what
-    // ends it, once the pod has restarted onto the new ConfigMap.
-    if !s.allow.admits(&email) {
-        // The address is not logged: these lines go to Loki, where an email
-        // is a worse thing to have than the fact of a refusal.
-        tracing::warn!("refusing a caller who is not on this hostname's allowlist");
-        return Some(homelab::http::error(
-            StatusCode::FORBIDDEN,
-            "not on this app's allowlist",
-        ));
+/// What was saved before there were accounts is the owner's.
+async fn prepare(s: &Server, caller: &Caller) -> anyhow::Result<()> {
+    if caller.owner {
+        s.db.claim(&caller.account.id).await?;
     }
-    None
+    Ok(())
 }
 
-/// Guards /backup.db, which has two legitimate callers with nothing in
-/// common.
-///
-/// The Download backup link on the settings page comes through cloudflared,
-/// so it carries an Access identity and is held to the allowlist like any
-/// other route: a header naming someone off the list is a person whose
-/// session outlived their removal, and this file is every weigh-in in one
-/// download.
-///
-/// The hourly CronJob reaches the Service from inside the cluster, so it has
-/// no Access session and sends no header. It used to be admitted for exactly
-/// that, which also admitted everyone else with no header — including the
-/// whole internet, through cloudflared, the moment the Access application
-/// were removed or bypassed. So the job presents a bearer token, and a
-/// request with neither an identity nor that token is refused. With no token
-/// configured, nothing gets in that way at all.
-pub async fn allow_backup(State(s): State<Server>, req: Request, next: Next) -> Response {
-    let mut res = match backup_refusal(&s, req.headers()) {
-        Some(refused) => refused,
-        None => next.run(req).await,
+/// Someone opening a page, a coach's link included, is sent to sign in and
+/// back. Anything the page itself asked for is a 401, which static/app.js
+/// explains.
+fn signed_out(req: &Request) -> Response {
+    let navigating = req.method() == Method::GET
+        && !req.headers().contains_key("hx-request")
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"));
+    if navigating {
+        let here = req.uri().path_and_query().map_or("/", |p| p.as_str());
+        return Redirect::to(&Accounts::login_path(here)).into_response();
+    }
+    homelab::http::error(StatusCode::UNAUTHORIZED, "signed out")
+}
+
+fn caller(parts: &Parts) -> Result<&Caller, Error> {
+    // Only a route outside `authenticate` could be without one.
+    parts
+        .extensions
+        .get::<Caller>()
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("a route with no caller")))
+}
+
+/// Somebody's data, to look at: that of the account in the path, if the caller
+/// may, or the caller's own.
+pub struct View {
+    pub book: Book,
+    pub caller: Caller,
+    /// Whose it is, when it is not the caller's.
+    pub of: Option<String>,
+    /// What every address on the page starts with.
+    pub base: String,
+}
+
+impl View {
+    /// Whether the page should offer to change anything.
+    pub fn edit(&self) -> bool {
+        self.of.is_none()
+    }
+}
+
+impl FromRequestParts<Server> for View {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, s: &Server) -> Result<View, Error> {
+        let params = RawPathParams::from_request_parts(parts, s)
+            .await
+            .map_err(|_| Error::NotFound)?;
+        let caller = caller(parts)?.clone();
+        let Some((_, owner)) = params.iter().find(|(name, _)| *name == "owner") else {
+            return Ok(View {
+                book: s.db.book(&caller.account.id),
+                caller,
+                of: None,
+                base: String::new(),
+            });
+        };
+        // The same answer as for an account that does not exist.
+        let person = caller
+            .access
+            .iter()
+            .map(|a| &a.account)
+            .chain([&caller.account])
+            .find(|p| p.id == owner && caller.can(READ, &p.id))
+            .ok_or(Error::NotFound)?;
+        Ok(View {
+            book: s.db.book(&person.id),
+            of: Some(person.name.clone()),
+            base: format!("/u/{}", person.id),
+            caller,
+        })
+    }
+}
+
+/// The caller's own data, to change.
+pub struct Mine(pub View);
+
+impl FromRequestParts<Server> for Mine {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, s: &Server) -> Result<Mine, Error> {
+        let caller = caller(parts)?.clone();
+        Ok(Mine(View {
+            book: s.db.book(&caller.account.id),
+            caller,
+            of: None,
+            base: String::new(),
+        }))
+    }
+}
+
+/// Guards /backup.db, which is everybody's data in one file, so no person may
+/// have it, however they are signed in. It is for the hourly CronJob, which
+/// presents a token only it and this app hold. With no token configured,
+/// nothing gets in at all.
+pub async fn only_the_backup_job(State(s): State<Server>, req: Request, next: Next) -> Response {
+    let mut res = if bearer_matches(req.headers(), &s.backup_token) {
+        next.run(req).await
+    } else {
+        tracing::warn!("refusing a backup without the backup token");
+        homelab::http::error(StatusCode::FORBIDDEN, "not the backup job")
     };
-    // The whole database, so never a shared cache either.
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
-}
-
-fn backup_refusal(s: &Server, headers: &HeaderMap) -> Option<Response> {
-    if let Some(email) = access::email(headers, s.allow.dev_user()) {
-        if s.allow.admits(&email) {
-            return None;
-        }
-        tracing::warn!("refusing a backup for a caller who is not on this hostname's allowlist");
-        return Some(homelab::http::error(
-            StatusCode::FORBIDDEN,
-            "not on this app's allowlist",
-        ));
-    }
-    if bearer_matches(headers, &s.backup_token) {
-        return None;
-    }
-    tracing::warn!("refusing a backup with neither an Access identity nor the backup token");
-    Some(homelab::http::error(
-        StatusCode::FORBIDDEN,
-        "not authenticated",
-    ))
 }
 
 /// Whether the request presents `token` as a bearer credential, compared in
@@ -127,14 +251,12 @@ fn bearer_matches(headers: &HeaderMap, token: &str) -> bool {
 /// Refuses any state-changing request that another site made the browser
 /// send.
 ///
-/// This app has no login of its own. Cloudflare Access decides who is
-/// calling from its CF_Authorization cookie, and the browser attaches that
-/// cookie to any request to this hostname, including a form on another site
-/// that posts here. The Access application leaves SameSite unset, and Safari
-/// and Firefox then send the cookie on a cross-site POST. Without this, a
-/// page visited while signed in could auto-submit a form to POST
-/// /settings/delete-all and wipe every entry, or to POST /import and fill
-/// the chart with its own data.
+/// The browser attaches this app's session cookie to a request whoever asked
+/// for it. The cookie is SameSite=Lax, which stops another site's form from
+/// posting here, but not one on another subdomain of jchevertonwynne.uk: to a
+/// browser those are the same site. Without this, a page there could
+/// auto-submit a form to POST /settings/delete-all and wipe every entry, or to
+/// POST /import and fill the chart with its own data.
 ///
 /// Refused: a request other than GET, HEAD or OPTIONS whose Sec-Fetch-Site
 /// says another site sent it, or, from a browser too old to send that

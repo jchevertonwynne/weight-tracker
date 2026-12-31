@@ -840,3 +840,10 @@ form.htmx-request button[type="submit"]::before {
 		linear-gradient(#000000, #000000) center / 100% 2px no-repeat,
 		linear-gradient(to top, var(--loss), var(--borderline), var(--gain));
 }
+
+/* Whose weigh-ins: only there for someone who can see more than their own. */
+.people { display: flex; flex-wrap: wrap; gap: 8px; max-width: 640px; margin: 0 auto; padding: 12px 16px 0; }
+.people a { padding: 8px 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--on-surface); text-decoration: none; overflow-wrap: anywhere; }
+.people a[aria-current] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.viewing { margin: 0 0 1rem; color: var(--on-surface-muted); overflow-wrap: anywhere; }
+a.btn-link { display: inline-block; text-decoration: none; }

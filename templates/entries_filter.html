@@ -1,7 +1,7 @@
 <section class="card">
 	<h2>Filter</h2>
 	<form id="entries-filter" class="chart-controls"
-		hx-get="/entries"
+		hx-get="{{ base }}/entries"
 		hx-target="#entries-list"
 		hx-swap="outerHTML"
 		hx-trigger="change, time-passed[!document.querySelector('.entry-row-editing')] from:body">
