@@ -408,7 +408,7 @@ account-sharing[requests] { margin-bottom: 0.75rem; border-color: var(--primary)
 .sharing-list li > span:first-child { flex: 1 1 12rem; }
 .sharing-buttons { display: flex; gap: 0.5rem; }
 .sharing-ask { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
-.sharing-ask select { flex: 1 1 10rem; }
+.sharing-ask select { flex: 1 1 20rem; }
 .sharing-connect a { color: var(--primary); }
 .sharing-problem { color: var(--gain); }
 
