@@ -1,15 +1,17 @@
 name: CI
 
+# On main this is run by image.yml, which releases nothing unless it passes.
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
   workflow_dispatch:
 
 # A second push to the same branch cancels the first — no point finishing a
 # run for a commit that has already been superseded.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Not github.workflow: called from image.yml, that is its name, and the two
+  # would cancel each other.
+  group: tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,6 +21,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - id: rust
+        run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      # The dependencies, compiled: most of what there is to wait for.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ steps.rust.outputs.version }}-
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked

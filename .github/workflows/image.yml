@@ -16,9 +16,24 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The tests and the build run side by side, and the image gets the tag the
+# cluster deploys only when both have passed.
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   image:
     uses: jchevertonwynne/workflows/.github/workflows/build-image.yml@main
     permissions:
       contents: read
+      packages: write
+    with:
+      release: false
+
+  release:
+    needs: [test, image]
+    uses: jchevertonwynne/workflows/.github/workflows/release-image.yml@main
+    permissions:
       packages: write
