@@ -29,4 +29,16 @@
 		</tbody>
 	</table>
 	{% endif %}
+	{% if !deleted.is_empty() %}
+	<details class="fold deleted">
+		<summary>Recently deleted ({{ deleted.len() }})</summary>
+		<p class="quiet">Kept for {{ DELETED_KEPT_DAYS }} days.</p>
+		<ul>
+			{% for d in deleted %}
+			<li><span><strong>{{ d.weight }} kg</strong> {{ d.when }}</span>
+				<button type="button" class="btn btn-second" hx-post="/entries/{{ d.id }}/restore" hx-target="#entries-list" hx-swap="outerHTML" hx-include="#entries-filter" aria-label="Restore {{ d.weight }} kg, {{ d.when }}">Restore</button></li>
+			{% endfor %}
+		</ul>
+	</details>
+	{% endif %}
 </div>

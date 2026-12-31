@@ -121,7 +121,8 @@
 		{% if edit %}{% include "settings_tab.html" %}{% endif %}
 	</main>
 
-	{% if edit %}{% include "log_dialog.html" %}{% endif %}
+	{% if edit %}{% include "log_dialog.html" %}
+	<div id="undo" role="status" hidden><span>Weigh-in deleted.</span> <button type="button" class="btn-text">Undo</button></div>{% endif %}
 
 	<nav class="tab-bar">
 		<button type="button" class="tab-btn active" data-tab="log"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4zM10 20v-6h4v6"/></svg><span>Today</span></button>

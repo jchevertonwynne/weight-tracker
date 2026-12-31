@@ -631,6 +631,49 @@ async fn delete_existing_entry_returns_200_and_removes_it() {
     );
 }
 
+#[tokio::test]
+async fn a_deleted_weigh_in_can_be_put_back() {
+    let t = server();
+    t.create(&pairs(&entry_form("82.4"))).await;
+    let before = t.db.entries().await.unwrap().remove(0);
+    let id = before.id;
+    let gone = t.form("DELETE", &format!("/entries/{id}"), &[]).await;
+    assert_eq!(gone.headers["x-deleted-entry"], id.to_string());
+    let restore = format!("/entries/{id}/restore");
+    // By nobody else, and nobody else is shown it.
+    for (user, status) in [(COACH, 404), (STRANGER, 404), (NOBODY, 401)] {
+        let res = t.form_as(user, "POST", &restore, &[]).await;
+        assert_eq!(res.status, status, "{user}");
+    }
+    assert!(
+        !t.ask("/u/sam", COACH)
+            .await
+            .text()
+            .contains("Recently deleted")
+    );
+    assert!(
+        t.ask("/", SAM)
+            .await
+            .text()
+            .contains("Recently deleted (1)")
+    );
+
+    let back = t.form("POST", &restore, &[]).await;
+    assert_eq!(back.headers["hx-trigger"], "entries-changed");
+    assert!(back.text().contains("82.4") && !back.text().contains("Recently deleted"));
+    let after = t.db.entries().await.unwrap().remove(0);
+    assert_eq!(
+        (after.id, after.recorded_at, after.weight),
+        (id, before.recorded_at, before.weight)
+    );
+    assert_eq!(t.form("POST", &restore, &[]).await.status, 404);
+
+    // Deleting everything deletes these too.
+    t.form("DELETE", &format!("/entries/{id}"), &[]).await;
+    t.form("POST", "/settings/delete-all", &[]).await;
+    assert_eq!(t.form("POST", &restore, &[]).await.status, 404);
+}
+
 // A mutation's own response is filtered to the range the user is looking
 // at, exactly as hx-include="#entries-filter" sends it.
 #[tokio::test]
@@ -672,7 +715,9 @@ async fn mutations_preserve_the_selected_date_range() {
         .await
         .text();
     assert!(!body.contains("60.0"), "the range was not applied");
-    assert!(!body.contains("70.0"), "the deleted entry is shown");
+    let (list, deleted) = body.split_once("Recently deleted (1)").unwrap();
+    assert!(!list.contains("70.0"), "the deleted entry is shown");
+    assert!(deleted.contains("70.0 kg"));
     assert!(body.contains("75.0"));
 
     // Update: in the body.

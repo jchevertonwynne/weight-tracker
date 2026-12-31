@@ -539,3 +539,37 @@ document.body.addEventListener('htmx:sendError', (event) => {
 document.addEventListener('sharingchange', (event) => {
 	if (event.detail !== 'ask') window.location.reload();
 });
+
+// ---------------------------------------------------------------- undo
+
+// A deleted weigh-in can be put back at once from here, and for a month from
+// the history. Long enough to read, and gone before it is in the way.
+const UNDO_SHOWN_MS = 10_000;
+const undo = document.getElementById('undo');
+let undoTimer;
+document.body.addEventListener('htmx:afterRequest', (event) => {
+	const id = event.detail.successful && event.detail.xhr.getResponseHeader('X-Deleted-Entry');
+	if (!undo || !id) return;
+	clearTimeout(undoTimer);
+	undo.hidden = false;
+	undoTimer = setTimeout(() => { undo.hidden = true; }, UNDO_SHOWN_MS);
+	undo.querySelector('button').onclick = () => {
+		undo.hidden = true;
+		const filter = document.getElementById('entries-filter');
+		htmx.ajax('POST', `/entries/${id}/restore`, {
+			target: '#entries-list',
+			swap: 'outerHTML',
+			values: Object.fromEntries(new FormData(filter)),
+		}).catch(() => {}); // htmx:responseError and :sendError have said so.
+	};
+});
+
+// Putting one back draws the list again; the next is probably wanted too.
+let deletedOpen = false;
+document.body.addEventListener('htmx:beforeSwap', () => {
+	deletedOpen = !!document.querySelector('.deleted')?.open;
+});
+document.body.addEventListener('htmx:afterSwap', () => {
+	const list = document.querySelector('.deleted');
+	if (list) list.open = deletedOpen;
+});

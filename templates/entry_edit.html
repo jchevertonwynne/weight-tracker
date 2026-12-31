@@ -21,6 +21,6 @@
 	<div class="buttons">
 		<button type="submit" class="btn btn-primary">Save</button>
 		<button type="button" class="btn btn-second" data-close>Cancel</button>
-		<button type="button" class="btn btn-second btn-danger" hx-delete="/entries/{{ row.id }}" hx-target="#entries-list" hx-swap="outerHTML" hx-include="#entries-filter" hx-confirm="Delete this weigh-in?">Delete</button>
+		<button type="button" class="btn btn-second btn-danger" hx-delete="/entries/{{ row.id }}" hx-target="#entries-list" hx-swap="outerHTML" hx-include="#entries-filter">Delete</button>
 	</div>
 </form>

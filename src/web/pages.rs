@@ -116,6 +116,7 @@ pub struct Index {
     pub now_date: String,
     pub now_time: String,
     pub days: Vec<history::Day>,
+    pub deleted: Vec<history::Deleted>,
     pub goals: Vec<goals::Row>,
     pub markers: Vec<Marker>,
     pub summary: Summary,
@@ -126,11 +127,16 @@ pub struct Index {
     pub nights: Vec<Night>,
 }
 
+// Used by the template.
+#[allow(unused_imports)]
+use crate::db::DELETED_KEPT_DAYS;
+
 #[derive(Template)]
 #[template(path = "entries_list.html")]
 pub struct EntriesList {
     pub edit: bool,
     pub days: Vec<history::Day>,
+    pub deleted: Vec<history::Deleted>,
 }
 
 #[derive(Template)]

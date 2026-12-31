@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jiff::civil::{Date, Time, time};
 use jiff::{ToSpan as _, Zoned};
 
-use crate::model::{Grams, Period};
+use crate::model::{Entry, Grams, Period};
 use crate::timeline::{Timeline, logical_date};
 use crate::timerange::Window;
 
@@ -154,6 +154,27 @@ pub fn days(
             }
         })
         .collect()
+}
+
+/// A deleted weigh-in, to put back.
+#[derive(Clone, Debug)]
+pub struct Deleted {
+    pub id: i64,
+    pub weight: Grams,
+    /// "Sun 2 Aug, evening", as the line it was on.
+    pub when: String,
+}
+
+impl Deleted {
+    pub fn new(e: Entry, now: &Zoned) -> Deleted {
+        let at = e.recorded_at.with_time_zone(now.time_zone().clone());
+        let day = label(logical_date(&at), logical_date(now));
+        Deleted {
+            id: e.id,
+            weight: e.weight,
+            when: format!("{day}, {}", e.period()),
+        }
+    }
 }
 
 /// `usual` on any day gone by. Today it may not have come round yet: then it is

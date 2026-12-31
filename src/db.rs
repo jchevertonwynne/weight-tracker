@@ -70,6 +70,24 @@ CREATE INDEX idx_goals_owner   ON goals   (owner, effective_from);
 CREATE INDEX idx_markers_owner ON markers (owner, date);
 ";
 
+/// Version 3: a weigh-in that is deleted is kept here for [`DELETED_KEPT_DAYS`],
+/// in case that was a mistake.
+const DELETED: &str = "
+CREATE TABLE deleted_entries (
+	id              INTEGER PRIMARY KEY, -- as it was in entries, and is again if restored
+	owner           TEXT    NOT NULL,
+	recorded_at     TEXT    NOT NULL,
+	weight_g        INTEGER NOT NULL,
+	period_override TEXT,
+	created_at      TEXT    NOT NULL,
+	deleted_at      TEXT    NOT NULL
+);
+CREATE INDEX idx_deleted_entries_owner ON deleted_entries (owner, deleted_at);
+CREATE INDEX idx_deleted_entries_at    ON deleted_entries (deleted_at);
+";
+
+pub const DELETED_KEPT_DAYS: i64 = 30;
+
 /// What a weigh-in is created or updated with.
 #[derive(Clone, Debug)]
 pub struct EntryFields {
@@ -264,9 +282,68 @@ impl Book {
         .await
     }
 
-    /// Whether there was an entry `id` to delete.
-    pub async fn delete_entry(&self, id: i64) -> Result<bool> {
-        self.delete("db.DeleteEntry", "entries", id).await
+    /// Whether there was an entry `id` to delete. It can be had back from
+    /// [`Book::restore_entry`], for a while.
+    pub async fn delete_entry(&self, id: i64, now: &Zoned) -> Result<bool> {
+        let (now, cutoff) = (clock::to_stored(now), kept_since(now)?);
+        self.run("db.DeleteEntry", move |c, owner| {
+            let tx = c.transaction()?;
+            // Everybody's, so that none outstays its time because its owner
+            // never deleted another.
+            tx.execute("DELETE FROM deleted_entries WHERE deleted_at < ?", [cutoff])?;
+            let kept = tx.execute(
+                "INSERT INTO deleted_entries
+                     (id, owner, recorded_at, weight_g, period_override, created_at, deleted_at)
+                 SELECT id, owner, recorded_at, weight_g, period_override, created_at, ?
+                 FROM entries WHERE id = ? AND owner = ?",
+                params![now, id, owner],
+            )?;
+            tx.execute(
+                "DELETE FROM entries WHERE id = ? AND owner = ?",
+                params![id, owner],
+            )?;
+            tx.commit()?;
+            Ok(kept > 0)
+        })
+        .await
+    }
+
+    /// The weigh-ins that can still be restored, last deleted first.
+    pub async fn deleted_entries(&self, now: &Zoned) -> Result<Vec<Entry>> {
+        let cutoff = kept_since(now)?;
+        self.run("db.ListDeletedEntries", move |c, owner| {
+            Ok(c.prepare(
+                "SELECT id, recorded_at, weight_g, period_override FROM deleted_entries
+                 WHERE owner = ? AND deleted_at >= ? ORDER BY deleted_at DESC, id DESC",
+            )?
+            .query_map(params![owner, cutoff], entry)?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Puts a deleted weigh-in back as it was. False if it is not there to
+    /// restore. One that has been imported again since is not doubled.
+    pub async fn restore_entry(&self, id: i64) -> Result<bool> {
+        self.run("db.RestoreEntry", move |c, owner| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO entries
+                     (id, owner, recorded_at, weight_g, period_override, created_at)
+                 SELECT id, owner, recorded_at, weight_g, period_override, created_at
+                 FROM deleted_entries d WHERE id = ?1 AND owner = ?2 AND NOT EXISTS (
+                     SELECT 1 FROM entries e WHERE e.owner = d.owner
+                       AND e.recorded_at = d.recorded_at AND e.weight_g = d.weight_g)",
+                params![id, owner],
+            )?;
+            let there = tx.execute(
+                "DELETE FROM deleted_entries WHERE id = ? AND owner = ?",
+                params![id, owner],
+            )?;
+            tx.commit()?;
+            Ok(there > 0)
+        })
+        .await
     }
 
     /// Adds every reading not already recorded at the same second, in one
@@ -397,7 +474,7 @@ impl Book {
         self.run("db.DeleteAllData", move |c, owner| {
             let tx = c.transaction()?;
             let mut rows = 0;
-            for table in ["entries", "goals", "markers"] {
+            for table in ["entries", "deleted_entries", "goals", "markers"] {
                 rows += tx.execute(&format!("DELETE FROM {table} WHERE owner = ?"), [owner])?;
             }
             tx.commit()?;
@@ -415,6 +492,12 @@ impl Book {
         })
         .await
     }
+}
+
+/// When the oldest deleted weigh-in still kept at `now` was deleted.
+fn kept_since(now: &Zoned) -> Result<String> {
+    let cutoff = now.checked_sub(jiff::Span::new().days(DELETED_KEPT_DAYS))?;
+    Ok(clock::to_stored(&cutoff))
 }
 
 /// Every connection, before anything else runs on it:
@@ -437,7 +520,7 @@ fn configure(c: &mut Connection) -> rusqlite::Result<()> {
 /// The schema, one step per user_version: a file at version n has had the
 /// first n applied. Never edit a step that has shipped; add a new one.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA), M::up(OWNERS)])
+    Migrations::new(vec![M::up(SCHEMA), M::up(OWNERS), M::up(DELETED)])
 }
 
 /// Brings any database up to the current schema. A file that is ahead of
@@ -701,10 +784,10 @@ mod tests {
             (Grams(81900), Some(Period::Evening))
         );
 
-        assert!(db.delete_entry(id).await.unwrap());
+        assert!(db.delete_entry(id, &at("2026-08-16 12:00")).await.unwrap());
         assert!(db.entry(id).await.unwrap().is_none());
         // Gone is gone: a second delete, or an update, finds nothing.
-        assert!(!db.delete_entry(id).await.unwrap());
+        assert!(!db.delete_entry(id, &at("2026-08-16 12:00")).await.unwrap());
         assert!(
             !db.update_entry(id, fields("2026-08-16 08:30", 1, None))
                 .await
@@ -853,7 +936,12 @@ mod tests {
         assert!(!alex.update_goal(goal, Grams(1), day()).await.unwrap());
         assert!(!alex.update_marker(marker, day(), "x".into()).await.unwrap());
         assert!(alex.marker(marker).await.unwrap().is_none());
-        assert!(!alex.delete_entry(entry).await.unwrap());
+        assert!(
+            !alex
+                .delete_entry(entry, &at("2026-08-16 12:00"))
+                .await
+                .unwrap()
+        );
         assert!(!alex.delete_goal(goal).await.unwrap());
         assert!(!alex.delete_marker(marker).await.unwrap());
         // The same moment is a duplicate only within one account.
@@ -1088,6 +1176,57 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn deleted_entries_are_kept_for_a_while() {
+        let (_f, sam) = open();
+        let add = async |t: &str, kg| {
+            let fields = EntryFields {
+                recorded_at: at(t),
+                weight: Grams::from_kg(kg),
+                period_override: Some(Period::Morning),
+            };
+            sam.add_entry(fields, &at(t)).await.unwrap()
+        };
+        let old = add("2026-08-01 07:00", 82.0).await;
+        let new = add("2026-08-02 07:00", 81.0).await;
+        assert!(
+            sam.delete_entry(old, &at("2026-08-10 12:00"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            sam.delete_entry(new, &at("2026-08-20 12:00"))
+                .await
+                .unwrap()
+        );
+        let kept = async |now: &str| {
+            let kept = sam.deleted_entries(&at(now)).await.unwrap();
+            kept.iter().map(|e| e.id).collect::<Vec<_>>()
+        };
+        assert_eq!(kept("2026-09-09 11:00").await, [new, old]);
+        assert_eq!(kept("2026-09-10 12:00").await, [new]);
+        // Whoever deletes next clears out what is past keeping.
+        let alex = sam.db.book("alex");
+        alex.delete_entry(99, &at("2026-09-10 12:00"))
+            .await
+            .unwrap();
+        assert!(!sam.restore_entry(old).await.unwrap());
+        assert!(!alex.restore_entry(new).await.unwrap());
+        // Imported again meanwhile: put back once, not twice.
+        let again = add("2026-08-02 07:00", 81.0).await;
+        assert!(sam.restore_entry(new).await.unwrap());
+        assert_eq!(sam.entries().await.unwrap().len(), 1);
+        // With the period it was given.
+        assert!(
+            sam.delete_entry(again, &at("2026-09-10 12:00"))
+                .await
+                .unwrap()
+        );
+        assert!(sam.restore_entry(again).await.unwrap());
+        let back = sam.entries().await.unwrap().remove(0);
+        assert_eq!(back.period_override, Some(Period::Morning));
+    }
+
     #[test]
     fn migrations_are_valid() {
         migrations().validate().unwrap();
@@ -1096,7 +1235,7 @@ mod tests {
     #[test]
     fn a_new_file_is_at_the_latest_version() {
         let (f, _db) = open();
-        assert_eq!(user_version(&f.path), 2);
+        assert_eq!(user_version(&f.path), 3);
     }
 
     // Every file from before versioning is adopted, whatever shape it was in.
@@ -1106,20 +1245,20 @@ mod tests {
             let f = fixture();
             seed(&f.path, schema);
             drop(Db::open(&f.path).unwrap());
-            assert_eq!(user_version(&f.path), 2);
+            assert_eq!(user_version(&f.path), 3);
         }
         // Already in grams.
         let f = fixture();
         seed(&f.path, SCHEMA);
         drop(Db::open(&f.path).unwrap());
-        assert_eq!(user_version(&f.path), 2);
+        assert_eq!(user_version(&f.path), 3);
     }
 
     #[test]
     fn a_file_ahead_of_this_build_is_refused() {
         let (f, db) = open();
         drop(db);
-        seed(&f.path, "PRAGMA user_version = 3");
+        seed(&f.path, "PRAGMA user_version = 4");
         assert!(Db::open(&f.path).is_err());
     }
 

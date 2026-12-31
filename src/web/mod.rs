@@ -121,6 +121,7 @@ impl Server {
                 put(handlers::update_entry).delete(handlers::delete_entry),
             )
             .route("/entries/{id}/edit", get(handlers::edit_entry))
+            .route("/entries/{id}/restore", post(handlers::restore_entry))
             .route("/goals", post(handlers::add_goal))
             .route(
                 "/goals/{id}",

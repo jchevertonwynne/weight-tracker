@@ -60,6 +60,7 @@ pub async fn index(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
             &now,
             v.edit(),
         ),
+        deleted: deleted(&v, &now).await?,
         goals: goals::rows(&goal_list, &now),
         summary: summary::summary(&entries, &goal_list, &now),
         markers,
@@ -150,6 +151,18 @@ pub async fn overnight_timescales(State(s): S, v: View) -> Result {
     ))
 }
 
+/// What there is to restore, for whoever may.
+async fn deleted(v: &View, now: &jiff::Zoned) -> Result<Vec<history::Deleted>> {
+    if !v.edit() {
+        return Ok(vec![]);
+    }
+    let entries = v.book.deleted_entries(now).await?;
+    Ok(entries
+        .into_iter()
+        .map(|e| history::Deleted::new(e, now))
+        .collect())
+}
+
 /// The history list, filtered as the request's period and range say — which
 /// is what the history filter sends, and what a change made with the list
 /// open includes, so the list comes back the way it was being viewed.
@@ -165,6 +178,7 @@ async fn history(s: &Server, v: &View, method: &Method, fields: &Fields) -> Resu
     let mut res = html(&pages::EntriesList {
         edit: v.edit(),
         days: history::days(rows, period, &range.window(&now), &now, v.edit()),
+        deleted: deleted(v, &now).await?,
     })?;
     // Only a change to the data redraws the summary and the charts; a plain
     // GET — a filter change, or the refresh that keeps "Today" current —
@@ -204,7 +218,21 @@ pub async fn delete_entry(
     method: Method,
     fields: Fields,
 ) -> Result {
-    found(v.book.delete_entry(id).await?)?;
+    found(v.book.delete_entry(id, &s.now()).await?)?;
+    let mut res = history(&s, &v, &method, &fields).await?;
+    // For static/app.js to offer it back.
+    res.headers_mut().insert("X-Deleted-Entry", id.into());
+    Ok(res)
+}
+
+pub async fn restore_entry(
+    State(s): S,
+    Mine(v): Mine,
+    Id(id): Id,
+    method: Method,
+    fields: Fields,
+) -> Result {
+    found(v.book.restore_entry(id).await?)?;
     history(&s, &v, &method, &fields).await
 }
 

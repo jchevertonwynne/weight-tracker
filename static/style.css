@@ -250,6 +250,15 @@ dialog h2 { margin-bottom: 0.875rem; }
 .kg { font-size: 1.125rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .small { color: var(--on-surface-muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; word-spacing: 0.25em; }
 
+.deleted { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--row-border); }
+.deleted > summary { color: var(--on-surface-muted); min-height: 2.75rem; }
+.deleted ul { list-style: none; }
+.deleted .btn { flex: none; }
+.deleted li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.375rem 0; }
+/* So that it can be scrolled clear of whatever is last on the page. */
+body:has(#undo:not([hidden])) { padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px)); }
+#undo { position: fixed; z-index: 15; left: 50%; bottom: calc(5rem + env(safe-area-inset-bottom, 0px)); translate: -50% 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.5rem 0.25rem 1rem; border: 1px solid var(--row-border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--elevation-2); white-space: nowrap; }
+
 /* ------------------------------------------------ goals, markers, overnight */
 
 .entry-row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0 0.75rem; padding: 0.5rem 0; }
