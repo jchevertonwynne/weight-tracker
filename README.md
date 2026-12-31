@@ -88,9 +88,6 @@ in `src/web/mod.rs` with its reason. `/backup.db` is everybody's data in one
 file, so no signed-in person can have it: it needs the bearer token in
 `--backup-token-file`, which only the in-cluster backup job holds.
 
-`--allowed-emails` is accepted and ignored, for as long as the Deployment still
-passes it.
-
 ## Backups
 
 `GET /backup.db`, with the backup job's token, returns a consistent snapshot of

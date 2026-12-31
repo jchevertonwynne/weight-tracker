@@ -64,11 +64,6 @@ struct Args {
     /// only: refused unless --addr is a loopback address.
     #[arg(long)]
     dev: bool,
-    /// Ignored. The Deployment passed the Cloudflare Access allowlist this
-    /// way, and must be able to until this build has replaced the one that
-    /// needs it.
-    #[arg(long, hide = true)]
-    allowed_emails: Option<String>,
     /// File holding the bearer token the in-cluster backup job presents for
     /// /backup.db; without it, /backup.db refuses everyone.
     #[arg(long)]
