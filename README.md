@@ -46,6 +46,8 @@ change nothing.
 - **An account you may not see looks like one that does not exist.**
 - **Removing a coach** takes effect within a minute, which is how long the app
   remembers what accounts told it.
+- **Deleting an account** deletes everything of theirs here, within a few
+  minutes.
 
 Times are read in one zone, `TZ`, for everyone.
 

@@ -109,6 +109,14 @@ async fn serve(args: &Args, who: Who, backup_token: &str) -> Result<()> {
         tracing::warn!(journal_mode, "journal mode is not WAL");
     }
 
+    if let Who::Accounts { accounts, .. } = &who {
+        let db = db.clone();
+        accounts.on_deleted(move |ids| {
+            let db = db.clone();
+            async move { db.forget(ids).await }
+        });
+    }
+
     let server = web::Server::new(db, Arc::new(jiff::Zoned::now), who, backup_token);
     homelab::serve::run_with(
         args.addr,

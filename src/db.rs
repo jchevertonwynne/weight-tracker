@@ -188,6 +188,18 @@ impl Db {
         result
     }
 
+    /// Deletes everything of these accounts, which have been deleted.
+    pub async fn forget(&self, accounts: Vec<String>) -> Result<()> {
+        let mut rows = 0;
+        for account in accounts {
+            rows += self.book(&account).delete_everything().await?;
+        }
+        if rows > 0 {
+            tracing::info!(rows, "deleted the data of a deleted account");
+        }
+        Ok(())
+    }
+
     /// Writes a consistent snapshot of the database to `path`, which must not
     /// exist yet. VACUUM INTO reads through a snapshot like any other query,
     /// so it neither stops nor blocks writers, and it includes what is still
@@ -379,15 +391,17 @@ impl Book {
         self.delete("db.DeleteMarker", "markers", id).await
     }
 
-    /// Removes every entry, goal and marker of the account, together or not at all.
-    pub async fn delete_everything(&self) -> Result<()> {
+    /// Removes every entry, goal and marker of the account, together or not at
+    /// all, and says how many that was.
+    pub async fn delete_everything(&self) -> Result<usize> {
         self.run("db.DeleteAllData", move |c, owner| {
             let tx = c.transaction()?;
+            let mut rows = 0;
             for table in ["entries", "goals", "markers"] {
-                tx.execute(&format!("DELETE FROM {table} WHERE owner = ?"), [owner])?;
+                rows += tx.execute(&format!("DELETE FROM {table} WHERE owner = ?"), [owner])?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(rows)
         })
         .await
     }
@@ -411,10 +425,12 @@ impl Book {
 ///   consistent snapshot while a weigh-in is logged, and a crash mid-write
 ///   replays the log rather than tearing the file. It persists in the file,
 ///   and a filesystem that refuses it is not an error — startup logs what
-///   took.
+///   took;
+/// - secure_delete: what is deleted is overwritten, not just unlinked.
 fn configure(c: &mut Connection) -> rusqlite::Result<()> {
     c.busy_timeout(std::time::Duration::from_secs(5))?;
     c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
+    c.query_row("PRAGMA secure_delete = ON", [], |r| r.get::<_, i64>(0))?;
     Ok(())
 }
 
@@ -850,6 +866,20 @@ mod tests {
         assert_eq!(sam.entries().await.unwrap()[0].weight, Grams(82400));
         assert_eq!(sam.goals().await.unwrap()[0].weight, Grams(78000));
         assert_eq!(sam.markers().await.unwrap()[0].note, "note");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_account_takes_its_data_with_it() {
+        let (_f, sam) = open();
+        let alex = sam.db.book("alex");
+        fill(&sam).await;
+        fill(&alex).await;
+        for _ in 0..2 {
+            let gone = vec!["alex".to_string(), "never here".to_string()];
+            sam.db.forget(gone).await.unwrap();
+            assert_eq!(count(&alex).await, (0, 0, 0));
+            assert_eq!(count(&sam).await, (1, 1, 1));
+        }
     }
 
     // The file as the build before accounts left it.
