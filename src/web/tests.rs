@@ -612,6 +612,21 @@ async fn delete_missing_row_returns_404() {
 }
 
 #[tokio::test]
+async fn a_week_like_the_last_one_is_neither_up_nor_down() {
+    let t = server();
+    let now = t.server.now();
+    for (days, weight) in [(8, "82.4"), (1, "82.4")] {
+        let day = now.checked_sub(jiff::Span::new().days(days)).unwrap();
+        let day = day.strftime("%Y-%m-%d").to_string();
+        let mut f = entry_form(weight);
+        f[1].1 = day;
+        assert_eq!(t.create(&pairs(&f)).await.status, 200);
+    }
+    let body = t.ask("/", SAM).await.text();
+    assert!(body.contains("the same as last week"));
+}
+
+#[tokio::test]
 async fn delete_existing_entry_returns_200_and_removes_it() {
     let t = server();
     assert_eq!(t.create(&pairs(&entry_form("82.4"))).await.status, 200);

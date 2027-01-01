@@ -31,7 +31,7 @@
 </div>
 {% if let Some(week) = summary.week %}
 <div class="week">
-	<p><strong>{{ "{:.1} kg"|format(week.average) }}</strong> average this week{% if let Some(last) = week.last_week %}, <span class="{% if week.average - last < 0.0 %}loss{% else %}gain{% endif %}">{{ "{:.1} kg"|format((week.average - last).abs()) }} {% if week.average - last < 0.0 %}down{% else %}up{% endif %}</span> on last week{% endif %}.</p>
+	<p><strong>{{ "{:.1} kg"|format(week.average) }}</strong> average this week{% if let Some(last) = week.last_week %}, {% if (week.average - last).abs() < 0.05 %}the same as last week{% else %}<span class="{% if week.average - last < 0.0 %}loss{% else %}gain{% endif %}">{{ "{:.1} kg"|format((week.average - last).abs()) }} {% if week.average - last < 0.0 %}down{% else %}up{% endif %}</span> on last week{% endif %}{% endif %}.</p>
 	{% if let Some(goal) = week.goal %}
 	<p>
 		{%- match goal.outlook %}

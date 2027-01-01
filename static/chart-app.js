@@ -359,6 +359,11 @@ function calendarTicks(axis) {
 		return yearBoundaries(data.xMin, data.xMax).length ? 18 + markerLabelRows * markerLabelRowHeight : 6;
 	}
 
+	function extent(data) {
+		const values = ['points', 'trend', 'trendMorning', 'trendEvening'].flatMap((series) => (data[series] || []).map((p) => p.y));
+		return values.length ? { suggestedMin: Math.min(...values), suggestedMax: Math.max(...values) } : {};
+	}
+
 	function buildConfig(data) {
 		const hasSplitTrend = (data.trendMorning && data.trendMorning.length >= 2) || (data.trendEvening && data.trendEvening.length >= 2);
 		const trendAvailable = !data.isBar && ((data.trend && data.trend.length >= 2) || hasSplitTrend);
@@ -544,7 +549,9 @@ function calendarTicks(axis) {
 				// more row above those for yearBoundariesPlugin's year
 				// labels, so neither ever overlaps the topmost data points.
 				// Only when there is something to label, or it is a gap.
-				layout: { padding: { top: labelRoom(data) } },
+				// Room for half a point at the edge, whether or not there are any:
+				// left to itself the chart finds it only when there are.
+				layout: { autoPadding: false, padding: { top: labelRoom(data), right: 6 } },
 				scales: {
 					x: {
 						type: 'linear',
@@ -569,10 +576,13 @@ function calendarTicks(axis) {
 					y: {
 						beginAtZero: data.isBar,
 						grace: data.isBar ? undefined : '10%',
+						// Of everything there is to show, ticked or not, so that
+						// ticking something adds to the picture without moving it.
+						...(data.isBar ? {} : extent(data)),
 						grid: { color: cssVar('--chart-grid') },
 						ticks: {
 							color: cssVar('--on-surface-muted'),
-							callback: (value, i, ticks) => value.toFixed(ticks.every((t) => Number.isInteger(t.value)) ? 0 : 1),
+							callback: (value) => value.toFixed(1),
 						},
 					},
 				},
