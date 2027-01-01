@@ -106,7 +106,9 @@
 				ctx.moveTo(x, chartArea.top);
 				ctx.lineTo(x, chartArea.bottom);
 				ctx.stroke();
-				ctx.fillText(String(year), x, labelY);
+				// Over its line, but never off the edge of the canvas.
+				const half = ctx.measureText(year).width / 2;
+				ctx.fillText(String(year), Math.min(x, chartInstance.width - half), labelY);
 			});
 			ctx.restore();
 		},
@@ -365,12 +367,13 @@ function calendarTicks(axis) {
 		let showRaw = rawCheckbox.checked;
 		const showTrend = trendCheckbox.checked && trendAvailable;
 
-		// Never let both the raw series and the trend line be hidden at
-		// once — fall back to raw data, and reflect that back into the
-		// checkbox so the UI doesn't silently disagree with what's shown.
+		// Never nothing at all. With the trend unticked the weigh-ins are
+		// shown, and ticked to say so. Where there is no trend to draw — the
+		// bars, or too few weigh-ins — they are shown without being ticked, or
+		// one look at those would leave them on for everything after.
 		if (!showRaw && !showTrend) {
 			showRaw = true;
-			rawCheckbox.checked = true;
+			if (trendAvailable) rawCheckbox.checked = true;
 		}
 
 		const datasets = [];
@@ -660,20 +663,17 @@ function calendarTicks(axis) {
 
 	// The raw-data and trend-line toggles are mirrored into the query string,
 	// alongside the range the picker writes (see syncURL in static/app.js), so
-	// a reload, a bookmark or a shared link comes back to the same series. Both
-	// default to on, so — like the picker sitting at its own default — only a
-	// toggle turned *off* is written; an untouched card keeps "/" as the
-	// canonical address.
+	// a reload, a bookmark or a shared link comes back to the same chart.
 	//
 	// Reading these back client-side is enough here: unlike the range, the
 	// chart is drawn entirely from /chart by this script (see the note in
 	// HandleIndex), so there is no server-rendered chart to flash the default
 	// before this corrects it.
 	// Each toggle round-trips through the query key in `param`, defaulting to
-	// `def`. Only a toggle away from its default is written — raw and trend
-	// default on, projection off — so an untouched card keeps "/" canonical.
+	// `def`. Only a toggle away from its default is written, so an
+	// untouched card keeps "/" canonical.
 	const controlParams = {
-		'show-raw': { param: 'raw', def: true },
+		'show-raw': { param: 'raw', def: false },
 		'show-trend': { param: 'trend', def: true },
 		'show-projection': { param: 'projection', def: false },
 	};

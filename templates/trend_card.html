@@ -14,18 +14,18 @@
 		<label class="field">
 			<span class="visually-hidden">Series</span>
 			<select name="series" autocomplete="off">
-				<option value="morning" selected>Mornings</option>
+				<option value="all" selected>All weigh-ins</option>
+				<option value="morning">Mornings</option>
 				<option value="evening">Evenings</option>
 				<option value="morning-delta">Morning deltas</option>
 				<option value="evening-delta">Evening deltas</option>
 				<option value="overnight">Overnight change</option>
 				<option value="daily">Daily change</option>
-				<option value="all">All weigh-ins</option>
 			</select>
 		</label>
 		<details class="options">
 			<summary>What to show</summary>
-			<label class="check"><input type="checkbox" name="show-raw" checked autocomplete="off"> Each weigh-in</label>
+			<label class="check"><input type="checkbox" name="show-raw" autocomplete="off"> Each weigh-in</label>
 			<label class="check"><input type="checkbox" name="show-trend" checked autocomplete="off"> Trend</label>
 			<label class="check"><input type="checkbox" name="show-projection" autocomplete="off"> Where it's heading</label>
 		</details>
