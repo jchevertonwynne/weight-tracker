@@ -15,7 +15,7 @@ use crate::importer::{self, Unit};
 use crate::model::{Period, current_goal};
 use crate::timeline::Timeline;
 use crate::timerange::{Picker, Range};
-use crate::{chart, clients, goals, history, markers, overnight, summary};
+use crate::{chart, clients, goals, history, overnight, summary};
 
 type S = State<Server>;
 
@@ -64,7 +64,6 @@ pub async fn index(State(s): S, v: View, RawQuery(query): RawQuery) -> Result {
         goals: goals::rows(&goal_list, &now),
         goal_now: current_goal(&goal_list, &now).map(|g| g.weight),
         summary: summary::summary(&entries, &goal_list, &now),
-        marker_now: markers::now(&markers, &now),
         markers,
         chart_range,
         history_range,
@@ -299,10 +298,9 @@ pub async fn show_goal(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
 }
 
 /// The markers card. markers-changed redraws the chart.
-async fn markers_list(s: &Server, v: &View) -> Result {
+async fn markers_list(v: &View) -> Result {
     let markers = v.book.markers().await?;
-    let mut res = html(&pages::MarkersChanged {
-        marker_now: markers::now(&markers, &s.now()),
+    let mut res = html(&pages::MarkersList {
         markers,
         edit: true,
     })?;
@@ -322,18 +320,18 @@ fn marker_fields(fields: &Fields) -> Result<(jiff::Zoned, String)> {
 pub async fn add_marker(State(s): S, Mine(v): Mine, fields: Fields) -> Result {
     let (date, note) = marker_fields(&fields)?;
     v.book.add_marker(date, note, &s.now()).await?;
-    markers_list(&s, &v).await
+    markers_list(&v).await
 }
 
-pub async fn update_marker(State(s): S, Mine(v): Mine, Id(id): Id, fields: Fields) -> Result {
+pub async fn update_marker(Mine(v): Mine, Id(id): Id, fields: Fields) -> Result {
     let (date, note) = marker_fields(&fields)?;
     found(v.book.update_marker(id, date, note).await?)?;
-    markers_list(&s, &v).await
+    markers_list(&v).await
 }
 
-pub async fn delete_marker(State(s): S, Mine(v): Mine, Id(id): Id) -> Result {
+pub async fn delete_marker(Mine(v): Mine, Id(id): Id) -> Result {
     found(v.book.delete_marker(id).await?)?;
-    markers_list(&s, &v).await
+    markers_list(&v).await
 }
 
 pub async fn edit_marker(Mine(v): Mine, Id(id): Id) -> Result {
