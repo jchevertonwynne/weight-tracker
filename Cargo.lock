@@ -774,8 +774,8 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "homelab"
-version = "0.8.0"
-source = "git+https://github.com/jchevertonwynne/homelab-rs?rev=1bd092ebcc0c2c81aa3d41d23a6f881ad32b8698#1bd092ebcc0c2c81aa3d41d23a6f881ad32b8698"
+version = "0.9.0"
+source = "git+https://github.com/jchevertonwynne/homelab-rs?rev=a4a8e1043c85ae6d10205065b4e8bb790e1667fc#a4a8e1043c85ae6d10205065b4e8bb790e1667fc"
 dependencies = [
  "anyhow",
  "axum",

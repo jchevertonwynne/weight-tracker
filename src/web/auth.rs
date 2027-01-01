@@ -86,6 +86,15 @@ impl Who {
         }
     }
 
+    /// For a signed-out visitor to the front page who is signed in to
+    /// accounts: signs them in here too.
+    fn sign_in_quietly(&self, headers: &HeaderMap) -> Option<Response> {
+        match self {
+            Who::Accounts { accounts, .. } => accounts.sign_in_quietly(headers, "/"),
+            Who::Fixed(_) => None,
+        }
+    }
+
     /// Where people manage their account and who they share with.
     pub fn site(&self) -> Option<&str> {
         match self {
@@ -106,7 +115,10 @@ pub async fn authenticate(State(s): State<Server>, mut req: Request, next: Next)
             }
             Err(err) => Error::Internal(err).into_response(),
         },
-        Ok(None) if req.uri().path() == "/" => super::handlers::welcome().await.into_response(),
+        Ok(None) if req.uri().path() == "/" => match s.who.sign_in_quietly(req.headers()) {
+            Some(res) => res,
+            None => super::handlers::welcome().await.into_response(),
+        },
         Ok(None) => signed_out(&req),
         // Not "signed out", which would have someone sign in again to no
         // effect.
