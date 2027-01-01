@@ -88,6 +88,22 @@ CREATE INDEX idx_deleted_entries_at    ON deleted_entries (deleted_at);
 
 pub const DELETED_KEPT_DAYS: i64 = 30;
 
+/// Version 4: the last weigh-in each account had when people were told it had gone
+/// quiet, so that they are told once; see src/quiet.rs.
+const QUIET: &str = "
+CREATE TABLE quiet (
+	owner       TEXT PRIMARY KEY,
+	recorded_at TEXT NOT NULL
+);
+";
+
+/// An account, and when it last weighed in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lapsed {
+    pub owner: String,
+    pub last: Zoned,
+}
+
 /// What a weigh-in is created or updated with.
 #[derive(Clone, Debug)]
 pub struct EntryFields {
@@ -216,6 +232,41 @@ impl Db {
             tracing::info!(rows, "deleted the data of a deleted account");
         }
         Ok(())
+    }
+
+    /// When everyone last weighed in, but for those [`Db::told_quiet`] knows
+    /// not to have since.
+    pub async fn last_weigh_ins(&self, now: &Zoned) -> Result<Vec<Lapsed>> {
+        let now = clock::to_stored(now);
+        self.run("db.ListLastWeighIns", move |c| {
+            Ok(c.prepare(
+                "SELECT e.owner, max(e.recorded_at) AS last FROM entries e
+                 WHERE e.owner IS NOT NULL AND e.recorded_at <= ?
+                 GROUP BY e.owner
+                 HAVING last IS NOT (SELECT recorded_at FROM quiet q WHERE q.owner = e.owner)
+                 ORDER BY e.owner",
+            )?
+            .query_map([now], |r| {
+                Ok(Lapsed {
+                    owner: r.get(0)?,
+                    last: r.get::<_, Stamp>(1)?.0,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Notes that people know this one has gone quiet.
+    pub async fn told_quiet(&self, who: Lapsed) -> Result<()> {
+        self.run("db.ToldQuiet", move |c| {
+            c.execute(
+                "INSERT OR REPLACE INTO quiet (owner, recorded_at) VALUES (?, ?)",
+                params![who.owner, Stamp(who.last)],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     /// Writes a consistent snapshot of the database to `path`, which must not
@@ -474,7 +525,7 @@ impl Book {
         self.run("db.DeleteAllData", move |c, owner| {
             let tx = c.transaction()?;
             let mut rows = 0;
-            for table in ["entries", "deleted_entries", "goals", "markers"] {
+            for table in ["entries", "deleted_entries", "goals", "markers", "quiet"] {
                 rows += tx.execute(&format!("DELETE FROM {table} WHERE owner = ?"), [owner])?;
             }
             tx.commit()?;
@@ -520,7 +571,12 @@ fn configure(c: &mut Connection) -> rusqlite::Result<()> {
 /// The schema, one step per user_version: a file at version n has had the
 /// first n applied. Never edit a step that has shipped; add a new one.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA), M::up(OWNERS), M::up(DELETED)])
+    Migrations::new(vec![
+        M::up(SCHEMA),
+        M::up(OWNERS),
+        M::up(DELETED),
+        M::up(QUIET),
+    ])
 }
 
 /// Brings any database up to the current schema. A file that is ahead of
@@ -1235,7 +1291,7 @@ mod tests {
     #[test]
     fn a_new_file_is_at_the_latest_version() {
         let (f, _db) = open();
-        assert_eq!(user_version(&f.path), 3);
+        assert_eq!(user_version(&f.path), 4);
     }
 
     // Every file from before versioning is adopted, whatever shape it was in.
@@ -1245,20 +1301,20 @@ mod tests {
             let f = fixture();
             seed(&f.path, schema);
             drop(Db::open(&f.path).unwrap());
-            assert_eq!(user_version(&f.path), 3);
+            assert_eq!(user_version(&f.path), 4);
         }
         // Already in grams.
         let f = fixture();
         seed(&f.path, SCHEMA);
         drop(Db::open(&f.path).unwrap());
-        assert_eq!(user_version(&f.path), 3);
+        assert_eq!(user_version(&f.path), 4);
     }
 
     #[test]
     fn a_file_ahead_of_this_build_is_refused() {
         let (f, db) = open();
         drop(db);
-        seed(&f.path, "PRAGMA user_version = 4");
+        seed(&f.path, "PRAGMA user_version = 5");
         assert!(Db::open(&f.path).is_err());
     }
 

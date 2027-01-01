@@ -13,6 +13,7 @@ mod importer;
 mod markers;
 mod model;
 mod overnight;
+mod quiet;
 mod summary;
 #[cfg(test)]
 mod testsupport;
@@ -111,11 +112,13 @@ async fn serve(args: &Args, who: Who, backup_token: &str) -> Result<()> {
     }
 
     if let Who::Accounts { accounts, .. } = &who {
+        let for_quiet = db.clone();
         let db = db.clone();
         accounts.on_deleted(move |ids| {
             let db = db.clone();
             async move { db.forget(ids).await }
         });
+        quiet::spawn(for_quiet, accounts.clone());
     }
 
     let server = web::Server::new(db, Arc::new(jiff::Zoned::now), who, backup_token);

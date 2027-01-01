@@ -16,12 +16,14 @@
 
 use std::sync::Arc;
 
+use crate::clients::QUIET_DAYS;
+use crate::quiet;
 use axum::extract::{FromRequestParts, RawPathParams, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use homelab::account::{Accounts, Caller, Manifest, Person, Role};
+use homelab::account::{Accounts, Caller, Manifest, Notice, Person, Role};
 use subtle::ConstantTimeEq as _;
 
 use super::Server;
@@ -34,6 +36,10 @@ const READ: &str = "weight:read";
 
 /// What this app tells the accounts service about itself.
 pub fn manifest() -> Manifest {
+    let notice = |who: &str, needs: Option<&str>| Notice {
+        label: format!("{who} weighed in for {QUIET_DAYS} days"),
+        needs: needs.map(str::to_string),
+    };
     let coach = Role {
         label: "Coach (read only)".into(),
         can: [READ.to_string()].into(),
@@ -41,6 +47,14 @@ pub fn manifest() -> Manifest {
     Manifest {
         label: "Weight tracker".into(),
         roles: [("coach".to_string(), coach)].into(),
+        notices: [
+            (
+                quiet::CLIENT.to_string(),
+                notice("A client hasn't", Some(READ)),
+            ),
+            (quiet::SELF.to_string(), notice("You haven't", None)),
+        ]
+        .into(),
         ..Default::default()
     }
 }

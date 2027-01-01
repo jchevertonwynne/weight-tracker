@@ -42,6 +42,8 @@ It is opened twice a day, on a phone, to do one thing. So:
 - **History is a line to a day,** morning beside evening. Tapping a weight
   changes it, and tapping a gap fills it. A weigh-in before 4am is on the line
   of the night before.
+- **Somebody going quiet is news.** After three days without a weigh-in, a coach,
+  or the person, can be notified, if they choose to be at accounts.
 - **Deleting is one tap, and so is undoing it.** Deleted weigh-ins are kept for
   30 days under the history, to put back.
 - **A coach has a page of everyone,** once there are two: each one's week, how

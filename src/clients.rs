@@ -8,7 +8,7 @@ use crate::summary::summary;
 use crate::timeline::logical_date;
 
 /// Someone who weighs in every day and has not for this long is worth a word.
-const QUIET_DAYS: i32 = 3;
+pub const QUIET_DAYS: i32 = 3;
 
 /// What the line covers, and the size it is drawn at.
 const LINE_DAYS: i32 = 30;
