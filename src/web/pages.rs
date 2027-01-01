@@ -17,7 +17,8 @@ use crate::clock::Show as _;
 use crate::goals;
 use crate::history;
 use crate::importer::Skipped;
-use crate::model::{Marker, Period};
+use crate::markers;
+use crate::model::{Grams, Marker, Period};
 use crate::overnight::{Night, Stats};
 #[allow(unused_imports)]
 use crate::summary::{Eta, Outlook, Summary};
@@ -118,7 +119,9 @@ pub struct Index {
     pub days: Vec<history::Day>,
     pub deleted: Vec<history::Deleted>,
     pub goals: Vec<goals::Row>,
+    pub goal_now: Option<Grams>,
     pub markers: Vec<Marker>,
+    pub marker_now: Option<markers::Now>,
     pub summary: Summary,
     pub chart_range: Picker,
     pub history_range: Picker,
@@ -146,10 +149,11 @@ pub struct EntryEdit {
 }
 
 #[derive(Template)]
-#[template(path = "goals_list.html")]
-pub struct GoalsList {
+#[template(path = "goals_changed.html")]
+pub struct GoalsChanged {
     pub edit: bool,
     pub goals: Vec<goals::Row>,
+    pub goal_now: Option<Grams>,
 }
 
 #[derive(Template)]
@@ -166,10 +170,11 @@ pub struct GoalRowEdit {
 }
 
 #[derive(Template)]
-#[template(path = "markers_list.html")]
-pub struct MarkersList {
+#[template(path = "markers_changed.html")]
+pub struct MarkersChanged {
     pub edit: bool,
     pub markers: Vec<Marker>,
+    pub marker_now: Option<markers::Now>,
 }
 
 #[derive(Template)]

@@ -56,7 +56,7 @@
 			</section>
 			{% include "trend_card.html" %}
 			<details class="card fold">
-				<summary><h2>Goal</h2></summary>
+				<summary><h2>Goal</h2>{% include "goal_now.html" %}</summary>
 				{% if edit %}
 				<form id="goal-form" class="pair"
 					hx-post="/goals"
@@ -73,7 +73,7 @@
 				{% include "goals_list.html" %}
 			</details>
 			<details class="card fold">
-				<summary><h2>Markers</h2></summary>
+				<summary><h2>Markers</h2>{% include "marker_now.html" %}</summary>
 				<p class="quiet">A note on a date, drawn on the chart.</p>
 				{% if edit %}
 				<form id="marker-form" class="pair"

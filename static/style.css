@@ -187,6 +187,9 @@ form.htmx-request button[type="submit"] { opacity: 0.6; cursor: progress; }
 
 .fold > summary { display: flex; align-items: center; justify-content: space-between; min-height: 1.75rem; cursor: pointer; list-style: none; }
 .fold > summary::-webkit-details-marker { display: none; }
+.fold .now { flex: 1; min-width: 0; display: flex; justify-content: flex-end; gap: 0.5rem; margin: 0 1rem; color: var(--on-surface-muted); white-space: nowrap; }
+.fold .now strong { overflow: hidden; text-overflow: ellipsis; color: var(--on-surface); font-weight: 500; }
+.fold[open] .now { visibility: hidden; }
 .fold > summary::after { content: ""; width: 0.5rem; height: 0.5rem; margin-right: 0.25rem; border: solid var(--on-surface-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .fold[open] > summary::after { transform: rotate(-135deg); }
 

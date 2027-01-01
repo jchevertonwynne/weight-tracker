@@ -1,0 +1,3 @@
+{#- What the closed Goal section says. Sent again beside the list after a change,
+    for htmx to put in its place. -#}
+<span class="now" id="goal-now" hx-swap-oob="true">{% if let Some(goal) = goal_now %}<strong>{{ goal }} kg</strong>{% else %}None yet{% endif %}</span>

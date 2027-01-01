@@ -1,0 +1,2 @@
+{#- As goal_now.html, for the marker most worth knowing about. -#}
+<span class="now" id="marker-now" hx-swap-oob="true">{% if let Some(m) = marker_now %}<strong>{{ m.note }}</strong><span>{{ m.when }}</span>{% else %}None yet{% endif %}</span>

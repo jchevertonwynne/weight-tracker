@@ -35,10 +35,60 @@ pub fn visible(markers: &[Marker], from: &Zoned, until: &Zoned) -> Vec<Point> {
         .collect()
 }
 
+/// The one marker to show where there is room for one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Now {
+    pub note: String,
+    /// "today", "tomorrow", "in 12 days", or the date of one gone by.
+    pub when: String,
+}
+
+/// The next one, or with nothing to come, the last.
+pub fn now(markers: &[Marker], now: &Zoned) -> Option<Now> {
+    let today = now.date();
+    let day = |m: &Marker| m.date.date();
+    let next = markers
+        .iter()
+        .filter(|m| day(m) >= today)
+        .min_by_key(|m| day(m));
+    let marker = next.or_else(|| markers.iter().max_by_key(|m| day(m)))?;
+    let date = day(marker);
+    let when = match (date - today).get_days() {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        days if days > 1 => format!("in {days} days"),
+        _ if date.year() == today.year() => date.strftime("%-d %b").to_string(),
+        _ => date.strftime("%-d %b %Y").to_string(),
+    };
+    Some(Now {
+        note: marker.note.clone(),
+        when,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testsupport::{at, marker};
+
+    #[test]
+    fn now_is_the_next_one_or_else_the_last() {
+        let at_noon = at("2026-08-16 12:00");
+        let all = [
+            marker(1, "2027-01-20", "later"),
+            marker(2, "2026-09-16", "next"),
+            marker(3, "2026-08-02", "last"),
+            marker(4, "2025-12-05", "first"),
+        ];
+        let show =
+            |markers: &[Marker]| now(markers, &at_noon).map(|n| format!("{} {}", n.note, n.when));
+        assert_eq!(show(&all).unwrap(), "next in 31 days");
+        assert_eq!(show(&all[2..]).unwrap(), "last 2 Aug");
+        assert_eq!(show(&all[3..]).unwrap(), "first 5 Dec 2025");
+        assert_eq!(show(&[marker(1, "2026-08-16", "a")]).unwrap(), "a today");
+        assert_eq!(show(&[marker(1, "2026-08-17", "a")]).unwrap(), "a tomorrow");
+        assert_eq!(show(&[]), None);
+    }
 
     #[test]
     fn visible_compares_whole_days() {
