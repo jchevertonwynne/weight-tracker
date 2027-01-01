@@ -4,6 +4,11 @@
 	<h2 class="visually-hidden">Chart</h2>
 	<div class="chart-box"><canvas id="weight-chart"></canvas></div>
 	<p class="empty" id="chart-empty" hidden></p>
+	{#- Shown by chart-app.js when there is a line for each to tell apart. #}
+	<ul class="marker-legend line-key" id="line-key" aria-label="Lines on this chart" hidden>
+		<li><span class="line-key-morning" aria-hidden="true"></span>Mornings</li>
+		<li><span class="line-key-evening" aria-hidden="true"></span>Evenings</li>
+	</ul>
 	<p id="marker-note" hidden></p>
 	{#- Populated by chart-app.js from the same markers the chart draws,
 	     so it always lists exactly what is on the plot. The inline labels

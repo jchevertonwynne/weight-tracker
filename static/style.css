@@ -361,6 +361,11 @@ body:has(#undo:not([hidden])) { padding-bottom: calc(8.5rem + env(safe-area-inse
 	gap: 0.35rem;
 }
 
+.line-key { justify-content: center; }
+.line-key span { width: 1.25rem; height: 3px; border-radius: 2px; }
+.line-key-morning { background: var(--morning); }
+.line-key-evening { background: var(--evening); }
+
 .marker-legend-dot {
 	width: 0.5rem;
 	height: 0.5rem;

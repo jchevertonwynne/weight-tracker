@@ -3,6 +3,7 @@
 	if (!canvas) return;
 	const emptyEl = document.getElementById('chart-empty');
 	const markerNoteEl = document.getElementById('marker-note');
+	const lineKeyEl = document.getElementById('line-key');
 	const markerLegendEl = document.getElementById('marker-legend');
 	const form = document.getElementById('chart-controls');
 	let chart = null;
@@ -651,6 +652,7 @@ function calendarTicks(axis) {
 			chart = null;
 		}
 		if (markerNoteEl) markerNoteEl.hidden = true;
+		lineKeyEl.hidden = true;
 		renderMarkerLegend(data.hasData ? data.markers : []);
 		if (!data.hasData) {
 			canvas.hidden = true;
@@ -664,7 +666,10 @@ function calendarTicks(axis) {
 		if (emptyEl) emptyEl.hidden = true;
 		canvas.style.cursor = '';
 		try {
-			chart = new Chart(canvas, buildConfig(data));
+			const config = buildConfig(data);
+			const drawn = (name) => config.data.datasets.some((d) => d.label.startsWith(name));
+			lineKeyEl.hidden = !(drawn('Morning') && drawn('Evening'));
+			chart = new Chart(canvas, config);
 		} catch (err) {
 			console.error('chart build failed', err);
 			showFailure('Could not draw the chart: ' + (err && err.message ? err.message : err));
